@@ -80,7 +80,9 @@ class PlayerActivity : FullScreenActivity() {
 
     private var episodeIds: List<String> = emptyList()
     private var episodeIndex = -1
-    private var zapChannels: List<LibraryItemEntity> = emptyList()
+    /** Numbered visible channels (plan §36) handed to the controller
+     *  for zapping / CH PREV / digit entry. */
+    private var channelSources: List<PlaySource> = emptyList()
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var topBar: View
@@ -179,10 +181,20 @@ class PlayerActivity : FullScreenActivity() {
 
         if (isLive) {
             lifecycleScope.launch {
-                zapChannels = withContext(Dispatchers.IO) {
-                    ContentStore.visibleChannels(this@PlayerActivity)
+                val sources = withContext(Dispatchers.IO) {
+                    ContentStore.channelPlaySources(this@PlayerActivity)
                 }
+                channelSources = sources
+                controller.setChannelList(
+                    sources,
+                    sources.firstOrNull { it.id == currentItemId }
+                )
             }
+            // Notification Previous / Next buttons zap channels in
+            // Live (without these hooks they fall back to ±10 s).
+            // Cleared in onDestroy so a dead player never zaps.
+            ZenoTvApp.onNotificationPrevious = { zap(-1); true }
+            ZenoTvApp.onNotificationNext = { zap(1); true }
         }
         refreshFavButton()
 
@@ -320,7 +332,11 @@ class PlayerActivity : FullScreenActivity() {
                 btnPlayPause.setImageResource(
                     if (playing) R.drawable.ic_pause else R.drawable.ic_play
                 )
-                engineBadge.text = if (state.engine == EngineId.EXO) "ExoPlayer" else "VLC"
+                engineBadge.text = when (state.engine) {
+                    EngineId.EXO -> "ExoPlayer"
+                    EngineId.VLC -> "VLC"
+                    EngineId.MPV -> "mpv"
+                }
                 if (!seeking && state.durationMs > 0) {
                     seekBar.progress = ((state.positionMs * 1000) / state.durationMs).toInt()
                 }
@@ -348,59 +364,80 @@ class PlayerActivity : FullScreenActivity() {
                         Toast.makeText(this@PlayerActivity, event.text, Toast.LENGTH_LONG).show()
                     is com.zenotv.app.player.PlayerController.UiEvent.SkipNotice ->
                         Toast.makeText(this@PlayerActivity, event.text, Toast.LENGTH_SHORT).show()
+                    is com.zenotv.app.player.PlayerController.UiEvent.ChannelChanged ->
+                        onChannelChanged(event.source)
                     else -> {}
                 }
             }
         }
     }
 
-    // --- zapping (Live only) -------------------------------------------
-    private fun zap(direction: Int) {
-        if (!isLive) return
-        val now = System.currentTimeMillis()
-        if (now - UiSession.lastZapMs < ZAP_DEBOUNCE_MS) return
-        UiSession.lastZapMs = now
-        if (zapChannels.isEmpty()) return
-        val idx = zapChannels.indexOfFirst { it.id == currentItemId }
-        val next = (idx + direction).coerceIn(0, zapChannels.size - 1)
-        if (next == idx) return
-        playChannel(zapChannels[next])
-    }
-
-    private fun playChannel(channel: LibraryItemEntity) {
-        UiSession.previousChannelId = currentItemId?.takeIf { it != channel.id }
-            ?: UiSession.previousChannelId
-        UiSession.currentChannelId = channel.id
-        UiSession.currentChannelTitle = channel.title
-        currentItemId = channel.id
-        playerTitle.text = channel.title
+    /**
+     * A zap changed the channel (controller event, plan §36): sync
+     * title, session history, 2 s OSD and the favourite button.
+     */
+    private fun onChannelChanged(source: PlaySource) {
+        if (source.id != currentItemId) {
+            UiSession.previousChannelId = currentItemId ?: UiSession.previousChannelId
+        }
+        UiSession.currentChannelId = source.id
+        UiSession.currentChannelTitle = source.title
+        currentItemId = source.id
+        playerTitle.text = source.title
         playerTitle.isSelected = true
-        controller.play(ContentStore.playSourceOf(channel, isLive = true))
-        zapOsd.text = channel.title
+        zapOsd.text = source.title
         zapOsd.visibility = View.VISIBLE
         handler.removeCallbacks(hideZapOsd)
         handler.postDelayed(hideZapOsd, OSD_MS)
         refreshFavButton()
     }
 
+    // --- zapping (Live only, controller-owned — plan §36) -----------
+    /** ↑ = next, ↓ = previous. 300ms debounce kept in the UI; the
+     *  controller wraps around the list and emits ChannelChanged.
+     *  (The old UI clamped at the ends — the controller wraps.) */
+    private fun zap(direction: Int) {
+        if (!isLive) return
+        val now = System.currentTimeMillis()
+        if (now - UiSession.lastZapMs < ZAP_DEBOUNCE_MS) return
+        UiSession.lastZapMs = now
+        if (direction > 0) controller.zapToNext() else controller.zapToPrevious()
+    }
+
+    /** Play a channel directly (session fallback for CH PREV, below). */
+    private fun playChannelDirect(channel: LibraryItemEntity) {
+        val source = channelSources.firstOrNull { it.id == channel.id }
+            ?: ContentStore.playSourceOf(channel, isLive = true)
+        controller.play(source)
+        onChannelChanged(source)
+    }
+
+    /**
+     * CH PREV: the controller owns the history once zapping started
+     * in this player — but a fresh player has no controller history
+     * yet (the Live TV preview plays bypass zapTo), so the session's
+     * previous channel seeds the first press. Afterwards both
+     * histories agree (ChannelChanged keeps the session in sync).
+     */
     private fun playPreviousChannel() {
-        val prevId = UiSession.previousChannelId
-        if (prevId == null) {
-            Toast.makeText(this, R.string.ui_no_prev_channel, Toast.LENGTH_SHORT).show()
+        val sessionPrev = UiSession.previousChannelId
+        if (sessionPrev != null && sessionPrev != currentItemId) {
+            lifecycleScope.launch {
+                val target = withContext(Dispatchers.IO) {
+                    AppDatabase.get(this@PlayerActivity).libraryDao().byId(sessionPrev)
+                }
+                if (target == null) {
+                    Toast.makeText(
+                        this@PlayerActivity, R.string.ui_no_prev_channel,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    playChannelDirect(target)
+                }
+            }
             return
         }
-        lifecycleScope.launch {
-            val target = withContext(Dispatchers.IO) {
-                AppDatabase.get(this@PlayerActivity).libraryDao().byId(prevId)
-            }
-            if (target == null) {
-                Toast.makeText(
-                    this@PlayerActivity, R.string.ui_no_prev_channel, Toast.LENGTH_SHORT
-                ).show()
-            } else {
-                playChannel(target)
-            }
-        }
+        controller.playPreviousChannel()
     }
 
     // --- episodes --------------------------------------------------------
@@ -711,14 +748,12 @@ class PlayerActivity : FullScreenActivity() {
                 }
                 in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
                     if (isLive) {
-                        // Channel-number OSD is handled by Live TV; here a
-                        // digit zaps by number through the visible list.
-                        val number = event.keyCode - KeyEvent.KEYCODE_0
-                        val target = zapChannels.getOrNull(number - 1)
-                        if (target != null) playChannel(target)
-                        else Toast.makeText(
-                            this, R.string.ui_channel_not_found, Toast.LENGTH_SHORT
-                        ).show()
+                        // Digit buffer lives in the controller (plan
+                        // §36): digits accumulate 1.5 s, then the
+                        // buffered number zaps by channelNumber; no
+                        // match = nothing (no error toast — the
+                        // controller's design, not a playback failure).
+                        controller.pressDigit(event.keyCode - KeyEvent.KEYCODE_0)
                         return true
                     }
                 }
@@ -751,6 +786,8 @@ class PlayerActivity : FullScreenActivity() {
     }
 
     override fun onDestroy() {
+        ZenoTvApp.onNotificationPrevious = null
+        ZenoTvApp.onNotificationNext = null
         handler.removeCallbacks(hideHud)
         handler.removeCallbacks(hideZapOsd)
         handler.removeCallbacks(remoteWatch)

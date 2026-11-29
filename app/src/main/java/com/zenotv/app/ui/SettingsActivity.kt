@@ -4,14 +4,19 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import com.zenotv.app.Prefs
 import com.zenotv.app.R
@@ -30,9 +35,10 @@ import kotlinx.coroutines.withContext
  * First focus: the active engine button. G opens the remote guide.
  * Back returns to the previous screen.
  *
- * mpv: shown as a 4th choice ("bientôt") but the build has no mpv
- * engine (EngineId is EXO/VLC only) — selecting it shows an honest
- * toast and keeps the current engine instead of silently remapping.
+ * Engine (4 choices): Par défaut = ExoPlayer -> VLC -> mpv chain;
+ * ExoPlayer / VLC / mpv alone (a chosen engine never switches —
+ * failure shows «Lecture impossible»). The choice is mirrored into
+ * Prefs.defaultEngine, which the PlayerController reads.
  */
 class SettingsActivity : FullScreenActivity() {
 
@@ -59,11 +65,7 @@ class SettingsActivity : FullScreenActivity() {
         engineButtons[UiPrefs.ENGINE_DEFAULT]?.setOnClickListener { setEngine(UiPrefs.ENGINE_DEFAULT) }
         engineButtons[UiPrefs.ENGINE_EXO]?.setOnClickListener { setEngine(UiPrefs.ENGINE_EXO) }
         engineButtons[UiPrefs.ENGINE_VLC]?.setOnClickListener { setEngine(UiPrefs.ENGINE_VLC) }
-        engineButtons[UiPrefs.ENGINE_MPV]?.setOnClickListener {
-            Toast.makeText(
-                this, R.string.ui_engine_mpv_unavailable, Toast.LENGTH_LONG
-            ).show()
-        }
+        engineButtons[UiPrefs.ENGINE_MPV]?.setOnClickListener { setEngine(UiPrefs.ENGINE_MPV) }
 
         // Language (FR default, AR RTL / EN LTR).
         val langButtons = mapOf(
@@ -161,27 +163,23 @@ class SettingsActivity : FullScreenActivity() {
 
         findViewById<TextView>(R.id.versionText).text =
             getString(R.string.ui_settings_version, UpdateChecker.currentVersion(this))
-        findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener {
+        findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener { btn ->
+            btn.isEnabled = false
             lifecycleScope.launch {
-                val current = UpdateChecker.currentVersion(this@SettingsActivity)
-                val info = UpdateChecker.check(current)
-                if (info == null) {
-                    Toast.makeText(
-                        this@SettingsActivity, R.string.update_none, Toast.LENGTH_SHORT
-                    ).show()
-                    return@launch
+                try {
+                    val current = UpdateChecker.currentVersion(this@SettingsActivity)
+                    val info = UpdateChecker.check(current)
+                    if (info == null) {
+                        Toast.makeText(
+                            this@SettingsActivity, R.string.update_none,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@launch
+                    }
+                    showUpdateAvailableDialog(info)
+                } finally {
+                    btn.isEnabled = true
                 }
-                Toast.makeText(
-                    this@SettingsActivity,
-                    getString(R.string.update_available, info.versionName),
-                    Toast.LENGTH_LONG
-                ).show()
-                val file = UpdateChecker.download(this@SettingsActivity, info.apkUrl) {}
-                if (file != null) UpdateChecker.install(this@SettingsActivity, file)
-                else Toast.makeText(
-                    this@SettingsActivity, R.string.update_download_failed,
-                    Toast.LENGTH_SHORT
-                ).show()
             }
         }
 
@@ -259,6 +257,7 @@ class SettingsActivity : FullScreenActivity() {
         Prefs.defaultEngine = when (mode) {
             UiPrefs.ENGINE_EXO -> "exo"
             UiPrefs.ENGINE_VLC -> "vlc"
+            UiPrefs.ENGINE_MPV -> "mpv"
             else -> "auto"
         }
         refreshEngineButtons()
@@ -319,5 +318,99 @@ class SettingsActivity : FullScreenActivity() {
             getString(R.string.storage_folder, DeviceStorage.root(this).absolutePath)
         findViewById<Button>(R.id.btnAllFilesAccess).visibility =
             if (DeviceStorage.hasAllFilesAccess(this)) View.GONE else View.VISIBLE
+    }
+
+    // --- in-app update (UpdateChecker): "Nouvelle mise à jour" dialog
+    // then a progress dialog; both at an explicit 90% width (Zeno
+    // Play v1.0.15 lesson — a bare Dialog measures ~0 wide on a 720px
+    // phone). Cancel calls UpdateChecker.cancelDownload().
+    // ------------------------------------------------------------------
+    private fun showUpdateAvailableDialog(info: UpdateChecker.UpdateInfo) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.ui_update_title)
+            .setMessage(
+                getString(
+                    R.string.ui_update_message,
+                    info.versionName, formatUpdateSize(info.size)
+                )
+            )
+            .setPositiveButton(R.string.update_download) { _, _ ->
+                startUpdateDownload(info)
+            }
+            .setNegativeButton(R.string.update_later, null)
+            .create()
+        dialog.show()
+        setDialogWidth90(dialog)
+    }
+
+    private fun startUpdateDownload(info: UpdateChecker.UpdateInfo) {
+        val progressBar = ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val percentText = TextView(this).apply {
+            text = "0%"
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 12, 0, 0)
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 32, 48, 8)
+            addView(progressBar)
+            addView(percentText)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.ui_update_downloading)
+            .setView(layout)
+            .setCancelable(false)
+            .setNegativeButton(R.string.cancel) { _, _ ->
+                UpdateChecker.cancelDownload()
+            }
+            .create()
+        dialog.show()
+        setDialogWidth90(dialog)
+        lifecycleScope.launch {
+            // onProgress runs on the download (IO) thread — post UI
+            // updates back to the main thread.
+            val file = UpdateChecker.download(this@SettingsActivity, info.apkUrl) { pct ->
+                progressBar.post {
+                    progressBar.progress = pct
+                    percentText.text = "$pct%"
+                }
+            }
+            if (dialog.isShowing) dialog.dismiss()
+            when {
+                file != null -> UpdateChecker.install(this@SettingsActivity, file)
+                UpdateChecker.downloadCancelled -> Toast.makeText(
+                    this@SettingsActivity, R.string.ui_update_cancelled,
+                    Toast.LENGTH_SHORT
+                ).show()
+                else -> Toast.makeText(
+                    this@SettingsActivity, R.string.update_download_failed,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    /** v1.0.15 lesson: explicit 90% of the screen width. */
+    private fun setDialogWidth90(dialog: AlertDialog) {
+        dialog.window?.let { window ->
+            val width = (resources.displayMetrics.widthPixels * 0.9).toInt()
+            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun formatUpdateSize(bytes: Long): String = when {
+        bytes >= 1_048_576L -> "%.1f Mo".format(bytes / 1_048_576.0)
+        bytes >= 1024L -> "%d Ko".format(bytes / 1024)
+        bytes > 0L -> "%d o".format(bytes)
+        else -> "?"
     }
 }

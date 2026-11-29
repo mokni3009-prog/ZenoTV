@@ -10,9 +10,8 @@ import android.content.Context
  * mirrors the engine choice there (see SettingsActivity).
  *
  * Language: FR default, AR (RTL) / EN (LTR). Engine mode: DEFAULT
- * (ExoPlayer -> VLC -> mpv chain) / EXO / VLC / MPV. NOTE (honest):
- * no mpv engine exists in this build (EngineId is EXO/VLC only), so
- * MPV is shown as "coming soon" and never silently remapped.
+ * (ExoPlayer -> VLC -> mpv chain) / EXO / VLC / MPV. mpv is a real
+ * engine in this build (EngineId.MPV) — selectable in Settings.
  */
 object UiPrefs {
     private const val NAME = "zeno_tv_ui_prefs"

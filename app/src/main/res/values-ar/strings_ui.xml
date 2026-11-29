@@ -214,4 +214,9 @@
     <string name="ui_ctx_delete">حذف</string>
     <string name="ui_ctx_read">تشغيل</string>
     <string name="ui_marked_seen">تم التعليم كمُشاهَد</string>
+    <!-- Update dialogs (Settings) -->
+    <string name="ui_update_title">تحديث جديد</string>
+    <string name="ui_update_message">الإصدار %1$s متوفر (%2$s).\nتنزيل وتثبيت الآن؟</string>
+    <string name="ui_update_downloading">جارٍ تنزيل التحديث…</string>
+    <string name="ui_update_cancelled">تم إلغاء التنزيل</string>
 </resources>

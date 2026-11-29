@@ -180,7 +180,7 @@
     <string name="about_line">Version %1$s · Gratuit pour toujours · Sans publicité · Aucun compte, aucun suivi.</string>
 
     <!-- Errors -->
-    <string name="error_play">Impossible de lire cette vidéo.</string>
+    <string name="error_play">Lecture impossible</string>
     <string name="single_engine_failure">Lecture impossible</string>
     <string name="error_network">Problème de réseau — nouvelle tentative…</string>
 
@@ -302,4 +302,7 @@
     <!-- Update -->
     <string name="update_download">Télécharger</string>
     <string name="update_later">Plus tard</string>
+    <string name="update_channel">Mises à jour</string>
+    <string name="update_channel_desc">Notifications de mise à jour de Zeno TV</string>
+    <string name="update_tap_to_install">Appuyez pour ouvrir les réglages et installer</string>
 </resources>

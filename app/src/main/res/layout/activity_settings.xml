@@ -87,8 +87,8 @@
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_chip"
-                    android:text="@string/ui_engine_mpv_soon"
-                    android:textColor="#93a7c9" />
+                    android:text="@string/ui_engine_mpv"
+                    android:textColor="#ecf3ff" />
             </LinearLayout>
 
             <TextView

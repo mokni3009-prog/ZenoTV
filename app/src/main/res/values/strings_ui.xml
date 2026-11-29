@@ -244,4 +244,9 @@
     <string name="ui_ctx_delete">Supprimer</string>
     <string name="ui_ctx_read">Lire</string>
     <string name="ui_marked_seen">Marqué comme vu</string>
+    <!-- Update dialogs (Settings) -->
+    <string name="ui_update_title">Nouvelle mise à jour</string>
+    <string name="ui_update_message">Version %1$s disponible (%2$s).\nTélécharger et installer maintenant ?</string>
+    <string name="ui_update_downloading">Téléchargement de la mise à jour…</string>
+    <string name="ui_update_cancelled">Téléchargement annulé</string>
 </resources>

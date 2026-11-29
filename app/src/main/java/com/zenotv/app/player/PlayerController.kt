@@ -119,12 +119,9 @@ class PlayerController(private val context: Context) {
     private var digitBuffer: String = ""
     private var digitJob: kotlinx.coroutines.Job? = null
 
-    /** Exact message of a single-engine failure (plan §6, strict
-     *  rule). Kept as a literal here on purpose: the string resource
-     *  lives with the UI owner — move it to strings.xml there. */
-    companion object {
-        const val SINGLE_ENGINE_FAILURE = "Lecture impossible"
-    }
+    // The exact message of a single-engine failure (plan §6, strict
+    // rule) lives in strings.xml as R.string.single_engine_failure
+    // (UI owner) — never a hardcoded literal here.
 
     init {
         // Network class changes feed the coordinator: OFFLINE defers
@@ -414,9 +411,12 @@ class PlayerController(private val context: Context) {
                 stop()
                 // Single-engine mode: the exact message is
                 // «Lecture impossible» (plan §6) — no switch was
-                // ever attempted. Auto mode: the generic honest error.
+                // ever attempted. Auto mode: R.string.error_play,
+                // which the spec also fixes to «Lecture impossible».
                 val text = if (coordinator.singleEngineMode) {
-                    SINGLE_ENGINE_FAILURE
+                    context.getString(
+                        com.zenotv.app.R.string.single_engine_failure
+                    )
                 } else {
                     context.getString(com.zenotv.app.R.string.error_play)
                 }

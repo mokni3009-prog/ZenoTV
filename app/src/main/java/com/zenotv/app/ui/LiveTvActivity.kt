@@ -20,6 +20,7 @@ import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
 import com.zenotv.app.data.LibraryItemEntity
 import com.zenotv.app.data.PlaylistSourceEntity
+import com.zenotv.app.player.PlaySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,6 +45,9 @@ class LiveTvActivity : FullScreenActivity() {
     private lateinit var channelOsd: TextView
 
     private var allChannels: List<LibraryItemEntity> = emptyList()
+    /** Numbered visible channels (plan §36) handed to the controller
+     *  so the full player can zap / CH PREV / digit-zap from them. */
+    private var channelSources: List<PlaySource> = emptyList()
     private var packages: List<String> = emptyList()
     private var filteredPackages: List<String> = emptyList()
     private var packageChannels: List<LibraryItemEntity> = emptyList()
@@ -141,6 +145,9 @@ class LiveTvActivity : FullScreenActivity() {
             }
             allChannels = withContext(Dispatchers.IO) {
                 ContentStore.channels(this@LiveTvActivity)
+            }
+            channelSources = withContext(Dispatchers.IO) {
+                ContentStore.channelPlaySources(this@LiveTvActivity)
             }
             if (allChannels.isEmpty()) {
                 // No content at all: back to Add list (or empty state).
@@ -260,6 +267,14 @@ class LiveTvActivity : FullScreenActivity() {
         // Preview playback in the small 16:9 window.
         ZenoTvApp.controller.attachSurface(previewSurface)
         ZenoTvApp.controller.play(ContentStore.playSourceOf(item, isLive = true))
+        // Hand the controller the numbered channel list (plan §36):
+        // the full player zaps / CH PREV / digits from this list.
+        if (channelSources.isNotEmpty()) {
+            ZenoTvApp.controller.setChannelList(
+                channelSources,
+                channelSources.firstOrNull { it.id == item.id }
+            )
+        }
     }
 
     private fun toggleFavorite(item: LibraryItemEntity) {

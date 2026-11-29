@@ -214,4 +214,9 @@
     <string name="ui_ctx_delete">Delete</string>
     <string name="ui_ctx_read">Play</string>
     <string name="ui_marked_seen">Marked as seen</string>
+    <!-- Update dialogs (Settings) -->
+    <string name="ui_update_title">New update</string>
+    <string name="ui_update_message">Version %1$s is available (%2$s).\nDownload and install now?</string>
+    <string name="ui_update_downloading">Downloading update…</string>
+    <string name="ui_update_cancelled">Download cancelled</string>
 </resources>

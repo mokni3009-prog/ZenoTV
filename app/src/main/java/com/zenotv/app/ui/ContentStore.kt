@@ -112,13 +112,27 @@ object ContentStore {
         return items.sortedBy { it.id in hidden }
     }
 
-    fun playSourceOf(item: LibraryItemEntity, isLive: Boolean = false): PlaySource =
+    /** [channelNumber] is the 1-based number in the visible channel
+     *  list (plan §36) — the number the remote digits zap to. */
+    fun playSourceOf(
+        item: LibraryItemEntity,
+        isLive: Boolean = false,
+        channelNumber: Int? = null
+    ): PlaySource =
         PlaySource(
             id = item.id, uri = item.uri, title = item.title,
             isLive = isLive || item.kind == ContentKind.CHANNEL.name,
             seriesId = item.seriesId, season = item.season,
-            episodeIndex = item.episode ?: -1
+            episodeIndex = item.episode ?: -1,
+            channelNumber = channelNumber
         )
+
+    /** Visible channels as numbered play sources (1-based, same order
+     *  as [channelByNumber]) for the controller's zap / digit list. */
+    suspend fun channelPlaySources(context: Context): List<PlaySource> =
+        visibleChannels(context).mapIndexed { index, channel ->
+            playSourceOf(channel, isLive = true, channelNumber = index + 1)
+        }
 
     /** Start playback, then open the full player. */
     fun openPlayer(context: Context, item: LibraryItemEntity, isLive: Boolean = false) {
