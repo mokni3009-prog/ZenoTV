@@ -84,9 +84,9 @@ android {
             // MpvEngine.kt): arm64-v8a + armeabi-v7a, same file set in
             // both ABIs. libVLC comes from its AAR, never from here.
             // (srcDirs() is deprecated in Gradle 9 and fails script
-            // compilation — `directories` is the replacement API,
-            // pointing at the same src/main/jniLibs dir as before.)
-            jniLibs.directories.add(layout.projectDirectory.dir("src/main/jniLibs"))
+            // compilation — `directories` is the replacement API: a
+            // set of path strings, same src/main/jniLibs as before.)
+            jniLibs.directories.add("src/main/jniLibs")
         }
     }
 }
