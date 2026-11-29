@@ -19,7 +19,7 @@ base de données sont construits par les autres équipes sur cette base.
 |---|---|
 | Kotlin | 2.4.21 |
 | Android Gradle Plugin | 9.5.1 (Gradle 9.6.0, JDK 17) |
-| KSP | 2.3.13 |
+| KSP | 2.3.12 |
 | Media3 (ExoPlayer) | 1.11.1 |
 | Room | 2.8.5 |
 | OkHttp | 5.5.1 |
