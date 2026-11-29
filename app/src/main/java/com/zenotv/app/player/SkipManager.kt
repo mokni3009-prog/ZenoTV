@@ -5,7 +5,7 @@ package com.zenotv.app.player
  *
  * Markers come from (1) file chapters — FIRST chapter = intro, LAST
  * chapter = outro (requires >= 3 chapters); else (2) intro/outro
- * markers supplied by the source (list/portal). If neither exists:
+ * markers supplied by the source (list). If neither exists:
  * no skip at all, playback is normal.
  *
  * The rule was approved by the coach with the honest note that without

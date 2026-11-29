@@ -45,9 +45,7 @@ object M3uParser {
     data class ParseResult(
         val entries: List<M3uEntry>,
         /** #EXTINF headers with no playable URL after them. */
-        val malformedLines: Int,
-        /** XMLTV EPG feed declared by the list (#EXTM3U x-tvg-url). */
-        val epgUrl: String?
+        val malformedLines: Int
     )
 
     private val SERIES_EPISODE = Regex("(?i)s\\d{1,2}e\\d{1,3}")
@@ -60,7 +58,6 @@ object M3uParser {
     fun parse(reader: BufferedReader, onProgress: (scanned: Int) -> Unit = {}): ParseResult {
         val entries = mutableListOf<M3uEntry>()
         var malformed = 0
-        var epgUrl: String? = null
         var scanned = 0
         var pending: PendingExtinf? = null
 
@@ -72,8 +69,6 @@ object M3uParser {
                 if (line.isEmpty()) continue
                 when {
                     line.startsWith("#EXTM3U") -> {
-                        epgUrl = parseAttrs(line)["x-tvg-url"]
-                            ?.takeIf { it.isNotBlank() } ?: epgUrl
                         // An #EXTM3U header ends a pending entry with no URL.
                         if (pending != null) { malformed++; pending = null }
                     }
@@ -120,7 +115,7 @@ object M3uParser {
         }
         if (pending != null) malformed++
         onProgress(scanned)
-        return ParseResult(entries, malformed, epgUrl)
+        return ParseResult(entries, malformed)
     }
 
     private data class PendingExtinf(val attrs: Map<String, String>, val line: String)

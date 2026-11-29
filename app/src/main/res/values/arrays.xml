@@ -14,7 +14,6 @@
         <item>Liste m3u (URL)</item>
         <item>Fichier m3u local</item>
         <item>Lien m3u8 (HLS)</item>
-        <item>Portail Stalker (MAC)</item>
     </string-array>
     <string-array name="dns_options">
         <item>Cloudflare (1.1.1.1)</item>

@@ -7,9 +7,9 @@ package com.zenotv.app
  * ALL HTTP requests carry VLC's User-Agent, so servers, playlists
  * and streams that accept VLC accept Zeno TV:
  *  - ExoPlayer's HTTP data source (its userAgent),
- *  - the app's own HTTP client (m3u/m3u8 lists, XMLTV EPG,
- *    Stalker, subtitles, TMDb, updater, error reports, LAN/WebDAV,
- *    self-test probes) — via the OkHttp interceptor below,
+ *  - the app's own HTTP client (m3u/m3u8 lists, subtitles,
+ *    TMDb, updater, error reports, LAN/WebDAV, self-test probes) —
+ *    via the OkHttp interceptor below,
  *  - the VLC engine keeps libVLC's own default VLC User-Agent
  *    (never overridden to anything else).
  *

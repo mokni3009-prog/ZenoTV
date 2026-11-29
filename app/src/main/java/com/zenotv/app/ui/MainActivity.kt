@@ -48,8 +48,8 @@ import kotlinx.coroutines.withContext
  * chips, 4 tabs (Vidéothèque / Zeno TV / Explorateur / Favoris).
  * The Zeno TV tab is the hub: Chaînes / Films / Séries (three
  * separate interfaces) + the user's lists. The + button opens
- * « Ajouter une liste » (m3u URL / local m3u file / m3u8 link /
- * Stalker MAC) or « Ouvrir un flux ».
+ * « Ajouter une liste » (m3u URL / local m3u file / m3u8 link)
+ * or « Ouvrir un flux ».
  */
 class MainActivity : FullScreenActivity() {
 
@@ -410,7 +410,6 @@ class MainActivity : FullScreenActivity() {
         val spinner = view.findViewById<Spinner>(R.id.spinnerType)
         val nameField = view.findViewById<EditText>(R.id.editName)
         val urlField = view.findViewById<EditText>(R.id.editUrl)
-        val macField = view.findViewById<EditText>(R.id.editMac)
         val pickFileBtn = view.findViewById<Button>(R.id.btnPickFile)
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.add_list_title)
@@ -422,7 +421,6 @@ class MainActivity : FullScreenActivity() {
                     0 -> addM3uUrl(name, urlField.text.toString())
                     1 -> pickM3uLauncher.launch("*/*")
                     2 -> openStreamUrl(urlField.text.toString())
-                    3 -> addStalker(name, urlField.text.toString(), macField.text.toString())
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -514,17 +512,12 @@ class MainActivity : FullScreenActivity() {
                         statusText.text =
                             getString(R.string.import_loading, p.loaded, p.total)
                     }
-                    is SourceImporter.ImportProgress.EpgLoading -> {
-                        progressBar.isIndeterminate = true
-                        statusText.text =
-                            getString(R.string.import_epg_loading, p.loaded)
-                    }
                     is SourceImporter.ImportProgress.Done -> {
                         dialog.dismiss()
                         val summary = getString(
                             R.string.import_done,
                             p.loaded.channels, p.loaded.films,
-                            p.loaded.series, p.loaded.epgPrograms
+                            p.loaded.series
                         )
                         val extra = buildString {
                             if (!p.exactMatch) append("\n").append(
@@ -556,16 +549,6 @@ class MainActivity : FullScreenActivity() {
             }
         }
         lifecycleScope.launch { block(onProgress) }
-    }
-
-    private fun addStalker(name: String, portalUrl: String, mac: String) {
-        if (portalUrl.isBlank() || mac.isBlank()) {
-            Toast.makeText(this, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
-            return
-        }
-        importWithProgress { onProgress ->
-            SourceImporter.importStalker(name, portalUrl, mac, dao, onProgress)
-        }
     }
 
     private fun openStreamUrl(url: String) {

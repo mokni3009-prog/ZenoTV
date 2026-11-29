@@ -35,18 +35,6 @@
         android:textColor="@color/text_primary"
         android:textColorHint="@color/text_muted" />
 
-    <EditText
-        android:id="@+id/editMac"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:background="@drawable/bg_chip"
-        android:hint="@string/add_list_mac_hint"
-        android:inputType="text"
-        android:padding="12dp"
-        android:textColor="@color/text_primary"
-        android:textColorHint="@color/text_muted" />
-
     <Button
         android:id="@+id/btnPickFile"
         android:layout_width="match_parent"

@@ -10,23 +10,18 @@ import com.zenotv.app.R
 import com.zenotv.app.data.LibraryItemEntity
 
 /**
- * Channel rows (prototype §3): logo, name, EPG now/next, favourite.
- * When no EPG source is configured for the list, the "now" line shows
- * the category instead — the app never invents programme data.
+ * Channel rows (prototype §3): logo, name, category, favourite.
+ * The second line shows the channel's category — the app shows
+ * no guide data.
  */
 class ChannelAdapter(
     private val onClick: (LibraryItemEntity) -> Unit
 ) : RecyclerView.Adapter<ChannelAdapter.Holder>() {
 
     private var items: List<LibraryItemEntity> = emptyList()
-    private var epg: Map<String, Pair<String, String>> = emptyMap()
 
-    fun submit(
-        list: List<LibraryItemEntity>,
-        epg: Map<String, Pair<String, String>> = emptyMap()
-    ) {
+    fun submit(list: List<LibraryItemEntity>) {
         items = list
-        this.epg = epg
         notifyDataSetChanged()
     }
 
@@ -51,14 +46,8 @@ class ChannelAdapter(
 
         fun bind(item: LibraryItemEntity) {
             name.text = item.title
-            val program = epg[item.id]
-            if (program != null) {
-                now.text = program.first
-                next.text = program.second
-            } else {
-                now.text = item.category ?: "EN DIRECT"
-                next.text = ""
-            }
+            now.text = item.category ?: "EN DIRECT"
+            next.text = ""
             fav.visibility = if (item.favorite) View.VISIBLE else View.GONE
             logo.setImageResource(R.drawable.ic_tv)
             itemView.setOnClickListener { onClick(item) }

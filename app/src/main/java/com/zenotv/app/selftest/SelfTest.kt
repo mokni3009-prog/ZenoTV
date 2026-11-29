@@ -103,7 +103,6 @@ object SelfTest {
         // only an #EXTINF with no URL is counted as malformed.
         checks += try {
             val sample = """
-                #EXTM3U x-tvg-url="http://example.com/epg.xml"
                 #EXTINF:-1 tvg-logo="x" group-title="Cinéma",Film Test
                 http://example.com/film.mkv
                 #EXTINF:-1 group-title="Séries",Série S01E01
@@ -122,8 +121,7 @@ object SelfTest {
             val cls = M3uParser.classify(entries)
             if (entries.size == 6 && cls.films.size == 3 &&
                 cls.series.size == 1 && cls.channels.size == 2 &&
-                result.malformedLines == 1 &&
-                result.epgUrl == "http://example.com/epg.xml"
+                result.malformedLines == 1
             ) {
                 Check("m3u", "Analyseur M3U", Status.PASS, "6 entrées, 0 perdue")
             } else {

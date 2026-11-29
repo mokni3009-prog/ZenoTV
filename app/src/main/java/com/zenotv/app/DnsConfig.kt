@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
  *  - if BOTH providers fail, lookup() throws UnknownHostException
  *    with an honest message (the caller shows an honest error).
  *
- * Scope: the app's own HTTP client (m3u/m3u8 lists, EPG, Stalker,
+ * Scope: the app's own HTTP client (m3u/m3u8 lists,
  * subtitles, TMDb, updater, error reports, LAN/WebDAV, self-test)
  * and ExoPlayer's HTTP data source (via OkHttpDataSource + this
  * Dns). HONEST LIMIT: the VLC engine resolves hostnames through

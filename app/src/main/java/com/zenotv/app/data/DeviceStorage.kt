@@ -16,7 +16,7 @@ import java.util.Locale
  *
  * 1. ALL app data lives on the device — the local Room database
  *    holds everything worth saving (library, playlists, favorites,
- *    settings, watch history / resume, EPG, self-test results).
+ *    settings, watch history / resume, self-test results).
  *    Nothing is stored in the cloud, nothing leaves the device.
  *    (Error reports are the only exception, and only when the user
  *    (Error reports are the only exception: crash reports are
@@ -26,7 +26,7 @@ import java.util.Locale
  * 2. Once the user grants file access, the app creates a dedicated
  *    folder "Zeno TV" in shared storage
  *    (/storage/emulated/0/Zeno TV/) with subfolders Playlists,
- *    Covers, EPG, Backups, Logs — and saves the app's data files
+ *    Covers, Backups, Logs — and saves the app's data files
  *    there, plus regular backups/exports of the database. Crash
  *    logs also land in Logs/ (local file first, always — even
  *    when crash reporting is turned off in Settings).
@@ -48,7 +48,7 @@ object DeviceStorage {
 
     const val FOLDER_NAME = "Zeno TV"
 
-    val SUBFOLDERS = listOf("Playlists", "Covers", "EPG", "Backups", "Logs")
+    val SUBFOLDERS = listOf("Playlists", "Covers", "Backups", "Logs")
 
     private const val DB_NAME = "zeno-tv.db"
 

@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
  * and works identically with either engine. This is where most of the
  * 134 live-stability techniques live in practice:
  *
- *  - 3-layer recovery machine: (1) same engine, classified retry /
+ *  - 3-layer recovery flow: (1) same engine, classified retry /
  *    segment skip / buffer retune / back-to-live-edge; (2) same engine,
  *    full re-prepare with a fresh session and re-resolved URL; (3)
  *    engine switch (plan §7) — and an alternate source/server before
@@ -35,7 +35,7 @@ import kotlinx.coroutines.launch
  *    catch-up speed 1.02-1.04x.
  *
  * Techniques that are server/panel/origin-side, ingest-only (RTMP/SRT
- * ingest), future protocols (MoQ/HESP/WebRTC) or Xtream-only are
+ * ingest) or future protocols (MoQ/HESP/WebRTC) are
  * recorded in the plan as "does not apply to the player" (§24) and are
  * NOT implemented here — the player benefits from them only when the
  * provider supplies them.

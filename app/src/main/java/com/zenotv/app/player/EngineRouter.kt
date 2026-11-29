@@ -10,7 +10,7 @@ package com.zenotv.app.player
  *  MP4/WebM standard, device-supported codec  -> ExoPlayer
  *  HLS (m3u8) / DASH official                 -> ExoPlayer
  *  Widevine DRM (licensed, never Netflix)      -> ExoPlayer (only possible)
- *  m3u / Stalker link after resolving          -> ExoPlayer if standard, else VLC
+ *  m3u link after resolving                    -> ExoPlayer if standard, else VLC
  *  Device videos (standard)                    -> ExoPlayer
  *  Heavy MKV, ASS/SSA subtitles, multi-audio   -> ExoPlayer, then VLC
  *  Rare extension (old AVI, RM, FLV, raw TS,
