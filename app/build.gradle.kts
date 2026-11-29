@@ -80,7 +80,7 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("com.google.android.material:material:1.13.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
@@ -119,10 +119,10 @@ dependencies {
     ksp("androidx.room:room-compiler:2.8.5")
 
     // OkHttp — M3U/EPG/subtitle downloads, in-app updater, error reports.
-    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
 
     // DNS-over-HTTPS (plan 12-ج): the selected DNS provider.
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.4.0")
 
     // Media3 OkHttp data source (plan 12-ج + 12-ب): ExoPlayer's HTTP
     // through OkHttp, so it uses the selected DNS + the VLC User-Agent.

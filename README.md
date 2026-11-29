@@ -22,10 +22,15 @@ base de données sont construits par les autres équipes sur cette base.
 | KSP | 2.3.12 |
 | Media3 (ExoPlayer) | 1.11.1 |
 | Room | 2.8.5 |
-| OkHttp | 5.5.1 |
+| OkHttp | 5.4.0 |
 | libVLC | 3.7.8 |
 | Material | 1.13.0 |
-| core-ktx / appcompat / activity-ktx / lifecycle | 1.19.1 / 1.8.0 / 1.13.0 / 2.11.1 |
+| core-ktx / appcompat / activity-ktx / lifecycle | 1.18.0 / 1.8.0 / 1.13.0 / 2.11.1 |
+
+Note : core-ktx 1.19.1 et OkHttp 5.5.x sont les dernières stables, mais
+leurs AAR exigent compileSdk 37+ — incompatibles avec le compileSdk 36
+imposé (§33). 1.18.0 et 5.4.0 sont les dernières stables compatibles
+avec compileSdk 36 (vérifié dans `aar-metadata.properties` de chaque AAR).
 
 Les dépendances non vérifiées à une version stable plus récente
 (constraintlayout, recyclerview, fragment-ktx, guava, cast-framework,
