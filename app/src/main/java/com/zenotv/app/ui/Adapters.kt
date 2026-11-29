@@ -298,8 +298,8 @@ class ProfileAdapter(
             // Disabled card stays, dimmed, re-enableable (UI_SPEC §3.11).
             itemView.alpha = if (source.enabled) 1f else 0.5f
             switch.setOnCheckedChangeListener { _, checked -> onToggle(source, checked) }
-            view.findViewById<View>(R.id.btnEditProfile).setOnClickListener { onEdit(source) }
-            view.findViewById<View>(R.id.btnDeleteProfile).setOnClickListener { onDelete(source) }
+            itemView.findViewById<View>(R.id.btnEditProfile).setOnClickListener { onEdit(source) }
+            itemView.findViewById<View>(R.id.btnDeleteProfile).setOnClickListener { onDelete(source) }
             // Long-press progress ring (rule 13) around the card.
             LongPressRing.attach(itemView) {
                 onLongPress?.invoke(source)
