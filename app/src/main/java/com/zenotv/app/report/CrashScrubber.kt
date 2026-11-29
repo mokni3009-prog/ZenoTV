@@ -155,10 +155,15 @@ object CrashScrubber {
         var out = text
         val placeholders = mutableListOf<String>()
         for (host in ALLOWLIST_HOSTS) {
-            if (out.contains(host)) {
+            // Whole-host match only (not preceded/followed by a word
+            // character or a dot): "example.com" must stay protected
+            // when it stands alone, but must NOT shield a longer
+            // user host such as "playlist.example.com".
+            val wholeHost = Regex("(?<![\\w.])${Regex.escape(host)}(?![\\w.])")
+            if (wholeHost.containsMatchIn(out)) {
                 val placeholder = "\u0001${placeholders.size}\u0001"
                 placeholders += host
-                out = out.replace(host, placeholder)
+                out = wholeHost.replace(out, placeholder)
             }
         }
         return out to placeholders

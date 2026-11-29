@@ -36,7 +36,6 @@ class GestureHandler(
 
     private var dragMode: Int = 0 // 0 none, 1 brightness, 2 volume, 3 seek
     private var lastY = 0f
-    private var lastX = 0f
     private var downX = 0f
     private var downY = 0f
     private var seekStart = 0L
@@ -78,7 +77,6 @@ class GestureHandler(
             detector.onTouchEvent(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    lastX = event.x
                     lastY = event.y
                     downX = event.x
                     downY = event.y
@@ -119,7 +117,6 @@ class GestureHandler(
                                 )
                                 seekPreview = (seekStart + deltaMs).coerceIn(0, duration)
                                 callbacks.onSeekPreview(seekPreview)
-                                lastX = event.x
                             }
                         }
                     }

@@ -4,11 +4,13 @@
         <item>Automatique</item>
         <item>ExoPlayer</item>
         <item>VLC</item>
+        <item>mpv</item>
     </string-array>
     <string-array name="engine_values">
         <item>auto</item>
         <item>exo</item>
         <item>vlc</item>
+        <item>mpv</item>
     </string-array>
     <string-array name="list_types">
         <item>Liste m3u (URL)</item>

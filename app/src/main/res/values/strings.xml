@@ -181,6 +181,7 @@
 
     <!-- Errors -->
     <string name="error_play">Impossible de lire cette vidéo.</string>
+    <string name="single_engine_failure">Lecture impossible</string>
     <string name="error_network">Problème de réseau — nouvelle tentative…</string>
 
     <!-- Splash promises -->

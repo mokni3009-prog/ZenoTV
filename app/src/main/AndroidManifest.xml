@@ -22,8 +22,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!-- Android TV: leanback is optional (same APK also runs on phones/tablets),
-         touchscreen is optional (TV has no touchscreen). The TV UI (Leanback)
-         is a later milestone; v1.0.0 is phone-first. -->
+         touchscreen is optional (TV has no touchscreen). -->
     <uses-feature
         android:name="android.software.leanback"
         android:required="false" />
@@ -42,12 +41,13 @@
         android:supportsRtl="true">
 
         <!-- Splash: the launcher activity. Logo + three promises,
-             1.5 seconds (or tap), then the library. Full-screen
-             immersive like the rest of the app. -->
+             1.5 seconds (or tap), then Add list or Live TV.
+             Force landscape + full screen like every screen (UI_SPEC §2). -->
         <activity
             android:name=".ui.SplashActivity"
             android:exported="true"
-            android:screenOrientation="portrait">
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -55,36 +55,75 @@
             </intent-filter>
         </activity>
 
-        <!-- Browsing follows the device rotation (portrait on phones,
-             landscape-friendly on tablets). NOT locked to portrait. -->
+        <!-- Add list (3 methods: M3U link / M3U8 link / local M3U file). -->
         <activity
-            android:name=".ui.MainActivity"
-            android:exported="false" />
+            android:name=".ui.AddListActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:parentActivityName=".ui.LiveTvActivity" />
 
-        <!-- Full player: orientation is set at runtime — forced landscape
-             for horizontal videos, portrait kept for vertical 9:16 videos. -->
+        <!-- Live TV — the home screen (3 columns + 16:9 preview). -->
+        <activity
+            android:name=".ui.LiveTvActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- Movies / Séries (one activity, mode extra). -->
+        <activity
+            android:name=".ui.VodActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:parentActivityName=".ui.LiveTvActivity" />
+
+        <!-- Film / series detail. -->
+        <activity
+            android:name=".ui.DetailActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:parentActivityName=".ui.VodActivity" />
+
+        <!-- Favori (3 columns). -->
+        <activity
+            android:name=".ui.FavoritesActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:parentActivityName=".ui.LiveTvActivity" />
+
+        <!-- Profile (up to 20 profiles). -->
+        <activity
+            android:name=".ui.ProfilesActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:parentActivityName=".ui.LiveTvActivity" />
+
+        <!-- Full player: force landscape for every video (UI_SPEC §2). -->
         <activity
             android:name=".ui.PlayerActivity"
             android:exported="false"
+            android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:parentActivityName=".ui.MainActivity" />
+            android:parentActivityName=".ui.LiveTvActivity" />
 
         <activity
             android:name=".ui.SettingsActivity"
             android:exported="false"
-            android:parentActivityName=".ui.MainActivity" />
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:parentActivityName=".ui.LiveTvActivity" />
 
         <!-- Self-test screen (see SelfTest.kt) — deletable module. -->
         <activity
             android:name=".ui.SelfTestActivity"
             android:exported="false"
-            android:parentActivityName=".ui.MainActivity" />
-
-        <!-- Channels / Films / Series / Explorer lists. -->
-        <activity
-            android:name=".ui.ContentListActivity"
-            android:exported="false"
-            android:parentActivityName=".ui.MainActivity" />
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:parentActivityName=".ui.SettingsActivity" />
 
         <service
             android:name=".service.PlaybackService"

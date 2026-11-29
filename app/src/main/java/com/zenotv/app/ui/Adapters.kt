@@ -21,8 +21,8 @@ import com.zenotv.app.data.PlaylistSourceEntity
 class PackageAdapter(
     private var names: List<String>,
     private var selected: String?,
-    private val hidden: Set<String> = emptySet(),
-    private val locked: Set<String> = emptySet(),
+    var hidden: Set<String> = emptySet(),
+    var locked: Set<String> = emptySet(),
     private val onClick: (String) -> Unit,
     private val onLongPress: ((String) -> Unit)? = null
 ) : RecyclerView.Adapter<PackageAdapter.Holder>() {
@@ -30,6 +30,12 @@ class PackageAdapter(
     fun submit(list: List<String>, selectedName: String?) {
         names = list
         selected = selectedName
+        notifyDataSetChanged()
+    }
+
+    fun updateMeta(hiddenSet: Set<String>, lockedSet: Set<String>) {
+        hidden = hiddenSet
+        locked = lockedSet
         notifyDataSetChanged()
     }
 
@@ -72,15 +78,20 @@ class PackageAdapter(
 class ChannelRowAdapter(
     private var items: List<LibraryItemEntity>,
     private var selectedId: String?,
-    private val hiddenIds: Set<String> = emptySet(),
+    var hiddenIds: Set<String> = emptySet(),
     private val onClick: (LibraryItemEntity) -> Unit,
     private val onStar: (LibraryItemEntity) -> Unit,
     private val onLongPress: ((LibraryItemEntity) -> Unit)? = null
 ) : RecyclerView.Adapter<ChannelRowAdapter.Holder>() {
 
-    fun submit(list: List<LibraryItemEntity>, selected: String?) {
+    fun submit(
+        list: List<LibraryItemEntity>,
+        selected: String?,
+        hidden: Set<String>? = null
+    ) {
         items = list
         selectedId = selected
+        if (hidden != null) hiddenIds = hidden
         notifyDataSetChanged()
     }
 
@@ -231,7 +242,7 @@ class EpisodeAdapter(
 
 class ProfileAdapter(
     private var sources: List<PlaylistSourceEntity>,
-    private val packageCounts: Map<String, Int> = emptyMap(),
+    private var packageCounts: Map<String, Int> = emptyMap(),
     private val onToggle: (PlaylistSourceEntity, Boolean) -> Unit,
     private val onEdit: (PlaylistSourceEntity) -> Unit,
     private val onDelete: (PlaylistSourceEntity) -> Unit,
@@ -240,6 +251,12 @@ class ProfileAdapter(
 
     fun submit(list: List<PlaylistSourceEntity>) {
         sources = list
+        notifyDataSetChanged()
+    }
+
+    fun submit(list: List<PlaylistSourceEntity>, counts: Map<String, Int>) {
+        sources = list
+        packageCounts = counts
         notifyDataSetChanged()
     }
 

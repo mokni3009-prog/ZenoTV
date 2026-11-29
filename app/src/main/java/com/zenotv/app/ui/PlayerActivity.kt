@@ -1,44 +1,50 @@
 package com.zenotv.app.ui
 
-import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ActivityInfo
-import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.Rational
+import android.view.KeyEvent
 import android.view.SurfaceView
 import android.view.View
-import android.widget.Button
 import android.widget.ImageButton
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
-import com.zenotv.app.ui.FullScreenActivity
 import com.zenotv.app.Prefs
 import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
 import com.zenotv.app.data.AppDatabase
+import com.zenotv.app.data.LibraryItemEntity
 import com.zenotv.app.feature.GestureHandler
 import com.zenotv.app.player.EngineId
 import com.zenotv.app.player.EngineState
 import com.zenotv.app.player.PlaySource
 import com.zenotv.app.service.PlaybackService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Full player (prototype §2): SurfaceView, HUD (auto-hide 3 s),
- * chapters bar, speed, subtitles, audio tracks, engine switch,
- * lock, gestures (brightness / volume / seek / double-tap),
- * PiP + background play, forced landscape for horizontal videos,
- * portrait kept for vertical 9:16 videos.
+ * Full player — UI_SPEC §3.8/§3.9: fullscreen (force landscape),
+ * transparent HUD, controls hide after 5 s, focusable seek bar,
+ * engine badge (not focusable), NO "Programme" button (EPG removed).
+ *
+ * COACH CORRECTION (2026-11-29): in the Live player, ↑ = next channel
+ * and ↓ = previous channel (zapping by arrows — OSD 2 s, 300ms
+ * debounce, hidden channels excluded). Arrows do NOT move focus
+ * between player buttons (buttons are touch / tap; Tab moves focus
+ * linearly). On the seek bar, ← → = ±10 s. No zapping in VOD.
+ *
+ * Lock: OK held 2 s unlocks; long Back unlocks + closes the player.
+ * Remote silence for 30 s shows "Télécommande déconnectée" (video
+ * keeps playing). Next episode auto-plays from the episode list.
  */
 class PlayerActivity : FullScreenActivity() {
 
@@ -48,17 +54,33 @@ class PlayerActivity : FullScreenActivity() {
         const val EXTRA_URI = "uri"
         const val EXTRA_IS_LIVE = "is_live"
         const val EXTRA_SERIES_ID = "series_id"
+        const val EXTRA_EPISODE_IDS = "episode_ids"
+        const val EXTRA_EPISODE_INDEX = "episode_index"
 
-        private val SPEEDS = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 4f)
+        private val SPEEDS = floatArrayOf(0.5f, 1f, 1.25f, 1.5f, 2f)
+        private const val HUD_HIDE_MS = 5000L
+        private const val ZAP_DEBOUNCE_MS = 300L
+        private const val OSD_MS = 2000L
     }
+
+    // FocusGuard is off here: the HUD manages its own focus (hidden
+    // buttons must not be re-focused by the guard).
+    override val focusGuardEnabled: Boolean = false
 
     private val controller get() = ZenoTvApp.controller
     private val handler = Handler(Looper.getMainLooper())
     private var locked = false
     private var hudVisible = true
+    private var isLive = false
     private var currentItemId: String? = null
     private var currentSeriesId: String? = null
     private var seeking = false
+    private var subtitlesOn = false
+    private var lastVolumeBeforeMute = 1f
+
+    private var episodeIds: List<String> = emptyList()
+    private var episodeIndex = -1
+    private var zapChannels: List<LibraryItemEntity> = emptyList()
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var topBar: View
@@ -67,19 +89,41 @@ class PlayerActivity : FullScreenActivity() {
     private lateinit var seekBar: SeekBar
     private lateinit var volumeBar: SeekBar
     private lateinit var volumeLabel: TextView
+    private lateinit var volumeRow: View
     private lateinit var timeCurrent: TextView
     private lateinit var timeTotal: TextView
     private lateinit var btnPlayPause: ImageButton
+    private lateinit var btnFav: ImageButton
     private lateinit var engineBadge: TextView
     private lateinit var playerTitle: TextView
     private lateinit var feedback: TextView
-    private lateinit var chaptersBar: View
+    private lateinit var zapOsd: TextView
 
     private val hideHud = Runnable { setHudVisible(false) }
+    private val hideZapOsd = Runnable { zapOsd.visibility = View.GONE }
+
+    private var lastKeyMs = System.currentTimeMillis()
+    private var remoteWarned = false
+    private val remoteWatch = object : Runnable {
+        override fun run() {
+            if (System.currentTimeMillis() - lastKeyMs > 30_000 && !remoteWarned) {
+                remoteWarned = true
+                Toast.makeText(
+                    this@PlayerActivity,
+                    R.string.ui_remote_disconnected, Toast.LENGTH_LONG
+                ).show()
+            }
+            handler.postDelayed(this, 5000)
+        }
+    }
+
+    private var unlockDownMs = 0L
+    private val unlockRunnable = Runnable {
+        if (locked) setLocked(false)
+    }
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            // Two-way sync: the device buttons move the slider.
             val f = controller.currentVolumeFraction()
             volumeBar.progress = (f * 100).toInt()
             volumeLabel.text = "${(f * 100).toInt()}%"
@@ -97,18 +141,30 @@ class PlayerActivity : FullScreenActivity() {
         seekBar = findViewById(R.id.seekBar)
         volumeBar = findViewById(R.id.volumeBar)
         volumeLabel = findViewById(R.id.volumeLabel)
+        volumeRow = findViewById(R.id.volumeRow)
         timeCurrent = findViewById(R.id.timeCurrent)
         timeTotal = findViewById(R.id.timeTotal)
         btnPlayPause = findViewById(R.id.btnPlayPause)
+        btnFav = findViewById(R.id.btnFav)
         engineBadge = findViewById(R.id.engineBadge)
         playerTitle = findViewById(R.id.playerTitle)
         feedback = findViewById(R.id.gestureFeedback)
-        chaptersBar = findViewById(R.id.chaptersBar)
+        zapOsd = findViewById(R.id.zapOsd)
 
+        isLive = intent.getBooleanExtra(EXTRA_IS_LIVE, false)
         currentItemId = intent.getStringExtra(EXTRA_ITEM_ID)
         currentSeriesId = intent.getStringExtra(EXTRA_SERIES_ID)?.takeIf { it.isNotBlank() }
+        episodeIds = intent.getStringArrayListExtra(EXTRA_EPISODE_IDS) ?: emptyList()
+        episodeIndex = intent.getIntExtra(EXTRA_EPISODE_INDEX, -1)
         playerTitle.text = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         playerTitle.isSelected = true
+
+        // VOD: no zapping buttons.
+        if (!isLive) {
+            findViewById<View>(R.id.btnPrevChan).visibility = View.GONE
+            findViewById<View>(R.id.btnZapMinus).visibility = View.GONE
+            findViewById<View>(R.id.btnZapPlus).visibility = View.GONE
+        }
 
         controller.attachSurface(surfaceView)
         PlaybackService.start(this)
@@ -118,6 +174,17 @@ class PlayerActivity : FullScreenActivity() {
         observeState()
         observeEvents()
         scheduleHudHide()
+        handler.postDelayed(remoteWatch, 5000)
+        btnPlayPause.post { btnPlayPause.requestFocus() }
+
+        if (isLive) {
+            lifecycleScope.launch {
+                zapChannels = withContext(Dispatchers.IO) {
+                    ContentStore.visibleChannels(this@PlayerActivity)
+                }
+            }
+        }
+        refreshFavButton()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(
@@ -135,18 +202,33 @@ class PlayerActivity : FullScreenActivity() {
 
     private fun setupControls() {
         findViewById<View>(R.id.btnBack).setOnClickListener { finish() }
-        btnPlayPause.setOnClickListener { controller.togglePlayPause() }
-        findViewById<View>(R.id.btnPrev).setOnClickListener { controller.seekBy(-10_000) }
-        findViewById<View>(R.id.btnNext).setOnClickListener { controller.seekBy(10_000) }
+        findViewById<View>(R.id.btnQuit).setOnClickListener { finish() }
+        btnPlayPause.setOnClickListener {
+            controller.togglePlayPause()
+            scheduleHudHide()
+        }
+        findViewById<View>(R.id.btnBack10).setOnClickListener { controller.seekBy(-10_000) }
+        findViewById<View>(R.id.btnFwd10).setOnClickListener { controller.seekBy(10_000) }
         findViewById<View>(R.id.btnSpeed).setOnClickListener { cycleSpeed() }
         findViewById<View>(R.id.btnSubtitles).setOnClickListener { showSubtitlesDialog() }
         findViewById<View>(R.id.btnAudio).setOnClickListener { showAudioDialog() }
-        findViewById<View>(R.id.btnMore).setOnClickListener { showMoreDialog() }
-        findViewById<View>(R.id.btnLock).setOnClickListener { setLocked(true) }
-        findViewById<View>(R.id.btnUnlock).setOnClickListener { setLocked(false) }
-        findViewById<View>(R.id.btnCast).setOnClickListener {
-            Toast.makeText(this, R.string.cast, Toast.LENGTH_SHORT).show()
+        findViewById<View>(R.id.btnVol).setOnClickListener {
+            volumeRow.visibility =
+                if (volumeRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            scheduleHudHide()
         }
+        findViewById<View>(R.id.btnQuality).setOnClickListener {
+            Toast.makeText(this, R.string.ui_player_quality_best, Toast.LENGTH_SHORT).show()
+        }
+        btnFav.setOnClickListener { toggleFavorite() }
+        findViewById<View>(R.id.btnLock).setOnClickListener { setLocked(true) }
+        findViewById<View>(R.id.btnUnlock).setOnLongClickListener {
+            setLocked(false)
+            true
+        }
+        findViewById<View>(R.id.btnPrevChan).setOnClickListener { playPreviousChannel() }
+        findViewById<View>(R.id.btnZapMinus).setOnClickListener { zap(-1) }
+        findViewById<View>(R.id.btnZapPlus).setOnClickListener { zap(1) }
         findViewById<View>(R.id.gestureOverlay).setOnClickListener { toggleHud() }
 
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -244,18 +326,13 @@ class PlayerActivity : FullScreenActivity() {
                 }
                 timeCurrent.text = formatTime(state.positionMs)
                 timeTotal.text = formatTime(state.durationMs)
-                // Orientation: forced landscape for horizontal videos,
-                // portrait kept for vertical 9:16 videos.
-                if (state.videoWidth > 0 && state.videoHeight > 0) {
-                    val landscape = state.videoWidth >= state.videoHeight
-                    val want = if (landscape) {
-                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    } else {
-                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                    }
-                    if (requestedOrientation != want) requestedOrientation = want
-                }
                 if (state.engineState is EngineState.Ended) saveResume(0L)
+                if (state.engineState is EngineState.Error) {
+                    Toast.makeText(
+                        this@PlayerActivity,
+                        R.string.ui_player_impossible, Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
@@ -277,7 +354,80 @@ class PlayerActivity : FullScreenActivity() {
         }
     }
 
+    // --- zapping (Live only) -------------------------------------------
+    private fun zap(direction: Int) {
+        if (!isLive) return
+        val now = System.currentTimeMillis()
+        if (now - UiSession.lastZapMs < ZAP_DEBOUNCE_MS) return
+        UiSession.lastZapMs = now
+        if (zapChannels.isEmpty()) return
+        val idx = zapChannels.indexOfFirst { it.id == currentItemId }
+        val next = (idx + direction).coerceIn(0, zapChannels.size - 1)
+        if (next == idx) return
+        playChannel(zapChannels[next])
+    }
+
+    private fun playChannel(channel: LibraryItemEntity) {
+        UiSession.previousChannelId = currentItemId?.takeIf { it != channel.id }
+            ?: UiSession.previousChannelId
+        UiSession.currentChannelId = channel.id
+        UiSession.currentChannelTitle = channel.title
+        currentItemId = channel.id
+        playerTitle.text = channel.title
+        playerTitle.isSelected = true
+        controller.play(ContentStore.playSourceOf(channel, isLive = true))
+        zapOsd.text = channel.title
+        zapOsd.visibility = View.VISIBLE
+        handler.removeCallbacks(hideZapOsd)
+        handler.postDelayed(hideZapOsd, OSD_MS)
+        refreshFavButton()
+    }
+
+    private fun playPreviousChannel() {
+        val prevId = UiSession.previousChannelId
+        if (prevId == null) {
+            Toast.makeText(this, R.string.ui_no_prev_channel, Toast.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch {
+            val target = withContext(Dispatchers.IO) {
+                AppDatabase.get(this@PlayerActivity).libraryDao().byId(prevId)
+            }
+            if (target == null) {
+                Toast.makeText(
+                    this@PlayerActivity, R.string.ui_no_prev_channel, Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                playChannel(target)
+            }
+        }
+    }
+
+    // --- episodes --------------------------------------------------------
     private fun playNextEpisode() {
+        if (episodeIds.isEmpty()) {
+            // Fall back to the controller's series lookup (old path).
+            playNextEpisodeFromDb()
+            return
+        }
+        val nextIndex = episodeIndex + 1
+        if (nextIndex >= episodeIds.size) {
+            Toast.makeText(this, R.string.series_done, Toast.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch {
+            val dao = AppDatabase.get(this@PlayerActivity).libraryDao()
+            val next = withContext(Dispatchers.IO) {
+                dao.byId(episodeIds[nextIndex])
+            } ?: return@launch
+            episodeIndex = nextIndex
+            currentItemId = next.id
+            playerTitle.text = next.title
+            controller.play(ContentStore.playSourceOf(next))
+        }
+    }
+
+    private fun playNextEpisodeFromDb() {
         val seriesId = currentSeriesId ?: return
         lifecycleScope.launch {
             val dao = AppDatabase.get(this@PlayerActivity).libraryDao()
@@ -289,12 +439,7 @@ class PlayerActivity : FullScreenActivity() {
                 (episodes.indexOf(current) + 1).coerceAtLeast(0)
             )
             if (next != null) {
-                val source = PlaySource(
-                    id = next.id, uri = next.uri, title = next.title,
-                    isLive = false, seriesId = seriesId,
-                    season = next.season, episodeIndex = next.episode ?: -1
-                )
-                controller.play(source)
+                controller.play(ContentStore.playSourceOf(next))
                 currentItemId = next.id
                 playerTitle.text = next.title
             } else {
@@ -307,7 +452,7 @@ class PlayerActivity : FullScreenActivity() {
 
     private fun cycleSpeed() {
         val current = controller.uiState.value.speed
-        val idx = SPEEDS.indexOfFirst { it == current }.let { if (it < 0) 3 else it }
+        val idx = SPEEDS.indexOfFirst { it == current }.let { if (it < 0) 1 else it }
         val next = SPEEDS[(idx + 1) % SPEEDS.size]
         controller.setSpeed(next)
         Toast.makeText(
@@ -323,13 +468,15 @@ class PlayerActivity : FullScreenActivity() {
             Toast.makeText(this, R.string.no_subtitles, Toast.LENGTH_SHORT).show()
             return
         }
-        val names = arrayOf("Aucun") + tracks.map { it.label }.toTypedArray()
+        val names = arrayOf(getString(R.string.subs_off)) +
+            tracks.map { it.label }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle(R.string.subtitles)
             .setItems(names) { _, which ->
                 controller.selectSubtitleTrack(
                     if (which == 0) null else tracks[which - 1].id
                 )
+                subtitlesOn = which != 0
             }
             .show()
     }
@@ -349,49 +496,48 @@ class PlayerActivity : FullScreenActivity() {
             .show()
     }
 
-    private fun showMoreDialog() {
-        val items = arrayOf(
-            getString(R.string.engine_exo),
-            getString(R.string.engine_vlc),
-            getString(R.string.settings),
-            getString(R.string.sleep_timer)
-        )
-        AlertDialog.Builder(this)
-            .setTitle(R.string.more)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> controller.switchEngine(EngineId.EXO)
-                    1 -> controller.switchEngine(EngineId.VLC)
-                    2 -> startActivity(Intent(this, SettingsActivity::class.java))
-                    3 -> showSleepTimerDialog()
-                }
-            }
-            .show()
-    }
-
-    private fun showSleepTimerDialog() {
-        val minutes = arrayOf("15", "30", "60", "90")
-        AlertDialog.Builder(this)
-            .setTitle(R.string.sleep_timer)
-            .setItems(minutes) { _, which ->
-                val mins = minutes[which].toLong()
-                handler.postDelayed({ controller.pause() }, mins * 60_000)
+    private fun toggleFavorite() {
+        val id = currentItemId ?: return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val dao = AppDatabase.get(this@PlayerActivity).libraryDao()
+            val item = dao.byId(id) ?: return@launch
+            val added = ContentStore.toggleFavorite(this@PlayerActivity, item)
+            withContext(Dispatchers.Main) {
                 Toast.makeText(
-                    this,
-                    getString(R.string.sleep_timer_set, minutes[which]),
+                    this@PlayerActivity,
+                    if (added) R.string.ui_added_fav else R.string.ui_removed_fav,
                     Toast.LENGTH_SHORT
                 ).show()
+                refreshFavButton()
             }
-            .show()
+        }
+    }
+
+    private fun refreshFavButton() {
+        val id = currentItemId ?: return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val item = AppDatabase.get(this@PlayerActivity).libraryDao().byId(id)
+            withContext(Dispatchers.Main) {
+                btnFav.setColorFilter(
+                    if (item?.favorite == true) UiTheme.goldInt else UiTheme.textInt
+                )
+            }
+        }
     }
 
     private fun setLocked(value: Boolean) {
         locked = value
         lockOverlay.visibility = if (value) View.VISIBLE else View.GONE
-        topBar.visibility = if (value) View.GONE else View.VISIBLE
-        bottomBar.visibility = if (value) View.GONE else View.VISIBLE
-        hudVisible = !value
-        if (!value) scheduleHudHide()
+        if (value) {
+            topBar.visibility = View.GONE
+            bottomBar.visibility = View.GONE
+            hudVisible = false
+            handler.removeCallbacks(hideHud)
+            Toast.makeText(this, R.string.ui_player_locked, Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, R.string.ui_player_unlocked, Toast.LENGTH_SHORT).show()
+            setHudVisible(true)
+        }
     }
 
     private fun toggleHud() {
@@ -403,12 +549,18 @@ class PlayerActivity : FullScreenActivity() {
         hudVisible = visible
         topBar.visibility = if (visible) View.VISIBLE else View.GONE
         bottomBar.visibility = if (visible) View.VISIBLE else View.GONE
-        if (visible) scheduleHudHide()
+        if (visible) {
+            scheduleHudHide()
+            // Rule 16: light flash on Play/Pause when controls appear.
+            btnPlayPause.animate().alpha(0.6f).setDuration(120).withEndAction {
+                btnPlayPause.animate().alpha(1f).setDuration(180).start()
+            }.start()
+        }
     }
 
     private fun scheduleHudHide() {
         handler.removeCallbacks(hideHud)
-        handler.postDelayed(hideHud, 3000)
+        handler.postDelayed(hideHud, HUD_HIDE_MS)
     }
 
     private fun showFeedback(text: String) {
@@ -435,26 +587,161 @@ class PlayerActivity : FullScreenActivity() {
         }
     }
 
-    override fun onPictureInPictureModeChanged(
-        isInPictureInPictureMode: Boolean,
-        newConfig: Configuration
-    ) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        topBar.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
-        bottomBar.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+    // --- keys ------------------------------------------------------------
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        lastKeyMs = System.currentTimeMillis()
+        remoteWarned = false
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            // While locked, only OK (held 2 s) and Back do anything.
+            if (locked && event.keyCode != KeyEvent.KEYCODE_DPAD_CENTER &&
+                event.keyCode != KeyEvent.KEYCODE_ENTER &&
+                event.keyCode != KeyEvent.KEYCODE_BACK
+            ) {
+                return true
+            }
+            // Long Back (backLong): unlock + close the player.
+            if (event.keyCode == KeyEvent.KEYCODE_BACK && event.isLongPress) {
+                if (locked) setLocked(false)
+                finish()
+                return true
+            }
+            // OK held 2 s while locked: unlock.
+            if (locked && (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                        event.keyCode == KeyEvent.KEYCODE_ENTER)
+            ) {
+                if (event.repeatCount == 0) {
+                    unlockDownMs = System.currentTimeMillis()
+                    handler.postDelayed(unlockRunnable, 2000)
+                }
+                return true
+            }
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_B -> {
+                    // B opens Setting after closing the player.
+                    finish()
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (isLive) {
+                        zap(1)
+                        return true
+                    }
+                    setHudVisible(true)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (isLive) {
+                        zap(-1)
+                        return true
+                    }
+                    setHudVisible(true)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    // Arrows never move focus between player buttons.
+                    if (currentFocus == seekBar) {
+                        controller.seekBy(
+                            if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 10_000 else -10_000
+                        )
+                    } else {
+                        setHudVisible(true)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                    controller.togglePlayPause()
+                    return true
+                }
+                KeyEvent.KEYCODE_M -> {
+                    val current = controller.currentVolumeFraction()
+                    if (current > 0f) {
+                        lastVolumeBeforeMute = current
+                        controller.setVolumeFraction(0f)
+                        Toast.makeText(this, R.string.ui_muted, Toast.LENGTH_SHORT).show()
+                    } else {
+                        controller.setVolumeFraction(lastVolumeBeforeMute)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_J -> {
+                    if (!isLive) {
+                        subtitlesOn = !subtitlesOn
+                        controller.selectSubtitleTrack(
+                            if (subtitlesOn) {
+                                controller.uiState.value.subtitleTracks.firstOrNull()?.id
+                            } else null
+                        )
+                        Toast.makeText(
+                            this,
+                            if (subtitlesOn) R.string.ui_subs_on else R.string.ui_subs_off,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_R, KeyEvent.KEYCODE_V -> {
+                    toggleFavorite()
+                    return true
+                }
+                KeyEvent.KEYCODE_I -> {
+                    Dialogs.showInfo(this, playerTitle.text.toString(), null)
+                    return true
+                }
+                KeyEvent.KEYCODE_G -> return true // sans effet (EPG removed)
+                KeyEvent.KEYCODE_COMMA -> {
+                    zap(-1)
+                    return true
+                }
+                KeyEvent.KEYCODE_PERIOD -> {
+                    zap(1)
+                    return true
+                }
+                KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS -> {
+                    val v = (controller.currentVolumeFraction() + 0.05f).coerceIn(0f, 2f)
+                    controller.setVolumeFraction(v)
+                    showFeedback("${(v * 100).toInt()}%")
+                    return true
+                }
+                KeyEvent.KEYCODE_MINUS -> {
+                    val v = (controller.currentVolumeFraction() - 0.05f).coerceIn(0f, 2f)
+                    controller.setVolumeFraction(v)
+                    showFeedback("${(v * 100).toInt()}%")
+                    return true
+                }
+                in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                    if (isLive) {
+                        // Channel-number OSD is handled by Live TV; here a
+                        // digit zaps by number through the visible list.
+                        val number = event.keyCode - KeyEvent.KEYCODE_0
+                        val target = zapChannels.getOrNull(number - 1)
+                        if (target != null) playChannel(target)
+                        else Toast.makeText(
+                            this, R.string.ui_channel_not_found, Toast.LENGTH_SHORT
+                        ).show()
+                        return true
+                    }
+                }
+            }
+        }
+        if (event.action == KeyEvent.ACTION_UP) {
+            if (locked && (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                        event.keyCode == KeyEvent.KEYCODE_ENTER)
+            ) {
+                handler.removeCallbacks(unlockRunnable)
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        // Auto-PiP (plan §31): shrink to a floating window on Home.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            controller.uiState.value.engineState is EngineState.Playing
-        ) {
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
-                .build()
-            enterPictureInPictureMode(params)
+    /** Long-press Back (key): unlock + close. */
+    override fun onKeyLongPress(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (locked) setLocked(false)
+            finish()
+            return true
         }
+        return super.onKeyLongPress(keyCode, event)
     }
 
     override fun onPause() {
@@ -464,9 +751,12 @@ class PlayerActivity : FullScreenActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(hideHud)
+        handler.removeCallbacks(hideZapOsd)
+        handler.removeCallbacks(remoteWatch)
+        handler.removeCallbacks(unlockRunnable)
         try { unregisterReceiver(volumeReceiver) } catch (_: Exception) {}
         controller.attachSurface(null)
-        handler.removeCallbacks(hideHud)
         super.onDestroy()
     }
 
