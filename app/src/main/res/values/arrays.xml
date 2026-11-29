@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="engine_options">
+        <item>Automatique</item>
+        <item>ExoPlayer</item>
+        <item>VLC</item>
+    </string-array>
+    <string-array name="engine_values">
+        <item>auto</item>
+        <item>exo</item>
+        <item>vlc</item>
+    </string-array>
+    <string-array name="list_types">
+        <item>Liste m3u (URL)</item>
+        <item>Fichier m3u local</item>
+        <item>Lien m3u8 (HLS)</item>
+        <item>Portail Stalker (MAC)</item>
+    </string-array>
+    <string-array name="dns_options">
+        <item>Cloudflare (1.1.1.1)</item>
+        <item>Google (8.8.8.8)</item>
+    </string-array>
+    <string-array name="dns_values">
+        <item>cloudflare</item>
+        <item>google</item>
+    </string-array>
+</resources>

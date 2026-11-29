@@ -1,0 +1,112 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        run: |
+          export ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Decode release keystore
+        run: |
+          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > release.p12
+          echo "RELEASE_KEYSTORE_PATH=$PWD/release.p12" >> $GITHUB_ENV
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+
+      - name: Guard gradient angles
+        # Android GradientDrawable requires android:angle to be a multiple
+        # of 45 — a bad angle crashes the app at launch before the first
+        # frame. Fail the build instead.
+        run: |
+          python3 - <<'PY'
+          import re, pathlib, sys
+          bad = []
+          for p in pathlib.Path('app/src/main/res/drawable').glob('*.xml'):
+              for m in re.finditer(r'android:angle="(\d+)"', p.read_text()):
+                  if int(m.group(1)) % 45 != 0:
+                      bad.append(f"{p}: angle={m.group(1)}")
+          if bad:
+              print("INVALID GRADIENT ANGLES (must be multiples of 45):")
+              print("\n".join(bad))
+              sys.exit(1)
+          print("All gradient angles are multiples of 45.")
+          PY
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --stacktrace
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+
+      - name: Rename APKs (ZenoTV-v<version>-<abi>.apk)
+        # The downloaded file must be named after the app + version, not
+        # app-release.apk. The version is read from build.gradle.kts so
+        # future releases are named automatically.
+        run: |
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          echo "version: $VERSION"
+          for f in app/build/outputs/apk/release/app-*-release.apk; do
+            abi=$(basename "$f" | sed -E 's/^app-(.*)-release\.apk$/\1/')
+            mv "$f" "app/build/outputs/apk/release/ZenoTV-v${VERSION}-${abi}.apk"
+          done
+          ls -l app/build/outputs/apk/release/
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeno-tv-release-apks
+          path: app/build/outputs/apk/release/*.apk
+
+      - name: Publish release
+        # v1.0.0: publish ONLY the universal APK (arm64-v8a + armeabi-v7a
+        # in one file) so the same download works on every phone, tablet
+        # and TV box. The per-ABI splits stay as CI artifacts.
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Zeno TV v1.0.0
+          body: |
+            Zeno TV v1.0.0 — first release (base skeleton).
+
+            Base structure copied from the Zeno Player project and
+            renamed (package com.zenotv.app), with the Zeno TV icon,
+            latest stable libraries (Kotlin 2.4.21, AGP 9.5.1,
+            Media3 1.11.1, Room 2.8.5, OkHttp 5.5.1, libVLC 3.7.8),
+            minSdk 23 (Android 6.0), targetSdk 36.
+
+            Sources: m3u link / m3u8 link / local m3u file. No Xtream,
+            no Stalker, no EPG.
+
+            Universal APK: arm64-v8a + armeabi-v7a in one file — the
+            same APK installs on phones, tablets, Android TV boxes and
+            Smart TVs.
+          files: app/build/outputs/apk/release/*-universal.apk
