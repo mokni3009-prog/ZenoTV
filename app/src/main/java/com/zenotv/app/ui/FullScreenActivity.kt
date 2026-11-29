@@ -97,7 +97,7 @@ abstract class FullScreenActivity : AppCompatActivity() {
     private val focusGuardRunnable = object : Runnable {
         override fun run() {
             if (!focusGuardEnabled) return
-            if (hasWindowFocus) {
+            if (hasWindowFocus()) {
                 val current = currentFocus
                 if (current == null || !current.isShown || !current.isFocusable) {
                     val target = firstFocusableView() ?: findFirstFocusable(window.decorView)

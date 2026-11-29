@@ -84,7 +84,7 @@ class ProfilesActivity : FullScreenActivity() {
             val dao = AppDatabase.get(this@ProfilesActivity).libraryDao()
             sources = withContext(Dispatchers.IO) { dao.sources() }
             val items = withContext(Dispatchers.IO) { dao.all() }
-            val packageCounts = items.groupBy { it.sourceId }
+            val packageCounts = items.groupBy { it.sourceId ?: "" }
                 .mapValues { (_, list) -> list.mapNotNull { it.category }.distinct().size }
             adapter.submit(sources, packageCounts)
             countText.text = getString(R.string.ui_profiles_count, sources.size)
