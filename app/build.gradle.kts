@@ -83,7 +83,10 @@ android {
             // mpv native libraries live here (renamed libmpv_* — see
             // MpvEngine.kt): arm64-v8a + armeabi-v7a, same file set in
             // both ABIs. libVLC comes from its AAR, never from here.
-            jniLibs.srcDirs("src/main/jniLibs")
+            // (srcDirs() is deprecated in Gradle 9 and fails script
+            // compilation — `directories` is the replacement API,
+            // pointing at the same src/main/jniLibs dir as before.)
+            jniLibs.directories.add(layout.projectDirectory.dir("src/main/jniLibs"))
         }
     }
 }
@@ -169,11 +172,15 @@ tasks.register("auditNativeLibs") {
     group = "verification"
     description = "Fails the build if the mpv/VLC native libraries collide or are incomplete."
     doLast {
-        val jniLibs = layout.projectDirectory.dir("src/main/jniLibs").asFile
+        // Keep this a Directory: `java.io.File` cannot be written
+        // qualified as `java.io.File(...)` in a Kotlin DSL build script
+        // (`java` resolves to the Java plugin extension, so `io` is
+        // unresolved) — use Directory.dir(abi).asFile instead.
+        val jniLibs = layout.projectDirectory.dir("src/main/jniLibs")
         val abis = listOf("arm64-v8a", "armeabi-v7a")
         val sets = mutableMapOf<String, Set<String>>()
         for (abi in abis) {
-            val dir = java.io.File(jniLibs, abi)
+            val dir = jniLibs.dir(abi).asFile
             if (!dir.isDirectory) {
                 throw GradleException(
                     "auditNativeLibs: missing jniLibs/$abi — mpv needs both ABIs"
