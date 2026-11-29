@@ -228,6 +228,14 @@ object SourceImporter {
             else -> parsed.entries
         }
         val cls = M3uParser.classify(entries)
+        // Series are counted as SERIES (grouped by title), not as
+        // episode entries — the loaded count is the series rows.
+        val discoveredSeries = entries
+            .filter { it.kind == ContentKind.SERIES }
+            .map {
+                (it.seriesTitle ?: it.title) to
+                    (it.group ?: defaultPackageName(PackageKind.SERIES))
+            }.distinct().size
         val discoveredPackages = entries.map {
             val kind = when (it.kind) {
                 ContentKind.CHANNEL -> PackageKind.CHANNEL
@@ -238,7 +246,7 @@ object SourceImporter {
         }.distinct().size
         val discovered = SourceCounts(
             channels = cls.channels.size, films = cls.films.size,
-            series = cls.series.size, packages = discoveredPackages
+            series = discoveredSeries, packages = discoveredPackages
         )
         onProgress(ImportProgress.Discovered(discovered, parsed.malformedLines))
 
@@ -279,8 +287,11 @@ object SourceImporter {
         val favorites = db.favoriteDao()
 
         // ---- existing state (for matching, management is preserved) ----
+        // Provider packages only for matching: a user package that
+        // happens to share a provider group's name is NOT the same package.
         val existingPkgs = catalog.packagesByProfile(profileId)
-        val pkgByKey = existingPkgs.associateBy { it.kind to it.sourcePackageId }
+        val pkgByKey = existingPkgs.filter { !it.userCreated }
+            .associateBy { it.kind to it.sourcePackageId }
         val pkgNameById = existingPkgs.associate { it.id to it.sourcePackageId }
         val pkgKindById = existingPkgs.associate { it.id to it.kind }
         val pkgSortNext = mutableMapOf<String, Int>()
@@ -369,7 +380,6 @@ object SourceImporter {
         val keptChannelIds = mutableSetOf<String>()
         val keptMovieIds = mutableSetOf<String>()
         val keptSeriesIds = mutableSetOf<String>()
-        val keptEpisodeIds = mutableSetOf<String>()
         val deletedIds = mutableSetOf<String>()
         var channelNumber = 0
         var processed = 0
@@ -501,7 +511,6 @@ object SourceImporter {
                 val epKey = "$season:$episodeNo"
                 val oldEp = epQueue?.get(epKey)?.removeFirstOrNull()
                 if (oldEp != null) {
-                    keptEpisodeIds += oldEp.id
                     episodeUpserts += oldEp.copy(
                         title = ep.title, sourceUrl = ep.url, thumbUrl = ep.logo
                     )
@@ -510,7 +519,7 @@ object SourceImporter {
                         id = UUID.randomUUID().toString(), seriesId = seriesId,
                         seasonNumber = season, episodeNumber = episodeNo,
                         title = ep.title, sourceUrl = ep.url, thumbUrl = ep.logo
-                    ).also { keptEpisodeIds += it.id }
+                    )
                 }
                 processed++
                 if (processed % 200 == 0) {
@@ -591,11 +600,13 @@ object SourceImporter {
         }
 
         // ---- verification (inside the transaction): counts must match ----
+        // Packages are counted provider-only: user packages are not
+        // part of the discovered counts.
         val loaded = SourceCounts(
             channels = catalog.countChannelsByProfile(profileId),
             films = catalog.countMoviesByProfile(profileId),
             series = catalog.countSeriesByProfile(profileId),
-            packages = catalog.countPackagesByProfile(profileId)
+            packages = catalog.countProviderPackagesByProfile(profileId)
         )
         if (loaded != discovered) {
             throw IllegalStateException(

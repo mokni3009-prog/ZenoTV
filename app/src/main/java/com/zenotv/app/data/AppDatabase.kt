@@ -10,7 +10,6 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
-import androidx.room.Transaction
 import androidx.room.Update
 
 /**
@@ -385,6 +384,10 @@ interface CatalogDao {
 
     @Query("SELECT COUNT(*) FROM packages WHERE profileId = :profileId")
     suspend fun countPackagesByProfile(profileId: String): Int
+
+    /** Provider packages only (user packages are excluded from import counts). */
+    @Query("SELECT COUNT(*) FROM packages WHERE profileId = :profileId AND userCreated = 0")
+    suspend fun countProviderPackagesByProfile(profileId: String): Int
 
     @Query("SELECT COUNT(*) FROM packages WHERE profileId = :profileId AND kind = :kind")
     suspend fun countPackagesByProfileAndKind(profileId: String, kind: String): Int
@@ -1092,12 +1095,18 @@ class LegacyLibraryDao(
     }
 
     override suspend fun upsertSource(source: PlaylistSourceEntity) {
+        val existing = profiles.byId(source.id)
         profiles.upsert(
             ProfileEntity(
                 id = source.id, name = source.name, sourceType = source.kind,
                 sourceRef = source.url, enabled = source.enabled,
+                // Rename must not reset the profile's history.
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                lastImportAt = existing?.lastImportAt,
                 channelsCount = source.channelCount, filmsCount = source.filmCount,
-                seriesCount = source.seriesCount, updatedAt = source.updatedAt
+                seriesCount = source.seriesCount,
+                packagesCount = existing?.packagesCount ?: 0,
+                updatedAt = source.updatedAt
             )
         )
     }

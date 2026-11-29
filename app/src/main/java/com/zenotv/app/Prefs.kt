@@ -2,11 +2,14 @@ package com.zenotv.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.util.Locale
 
 /**
  * Single preferences store for Zeno TV (v1.0.0).
- * All defaults match the approved prototype: everything ON except the
- * optional network features, which are off by default (privacy first).
+ * All defaults match BUILD_SPEC §5 / plan §35. Everything ON
+ * except the optional network features, which are off by default
+ * (privacy first). Existing keys are never renamed: already
+ * installed versions keep their settings.
  */
 object Prefs {
 
@@ -21,11 +24,33 @@ object Prefs {
     private fun setBool(key: String, v: Boolean) = prefs.edit().putBoolean(key, v).apply()
     private fun str(key: String, def: String) = prefs.getString(key, def) ?: def
     private fun setStr(key: String, v: String) = prefs.edit().putString(key, v).apply()
+    private fun int(key: String, def: Int) = prefs.getInt(key, def)
+    private fun setInt(key: String, v: Int) = prefs.edit().putInt(key, v).apply()
 
-    // --- Playback ---
+    // --- Playback engine (§35: 4 choices, default = "Par défaut") ---
+    /** Stored value: "auto" (default) / "exo" / "vlc" / "mpv". */
     var defaultEngine: String
         get() = str("default_engine", "auto")
         set(v) = setStr("default_engine", v)
+
+    enum class EngineMode { DEFAULT, EXO, VLC, MPV }
+
+    /** Typed view of [defaultEngine]. Applies from the next playback. */
+    var engineMode: EngineMode
+        get() = when (defaultEngine) {
+            "exo" -> EngineMode.EXO
+            "vlc" -> EngineMode.VLC
+            "mpv" -> EngineMode.MPV
+            else -> EngineMode.DEFAULT
+        }
+        set(v) {
+            defaultEngine = when (v) {
+                EngineMode.EXO -> "exo"
+                EngineMode.VLC -> "vlc"
+                EngineMode.MPV -> "mpv"
+                EngineMode.DEFAULT -> "auto"
+            }
+        }
 
     var auraEnabled: Boolean
         get() = bool("aura", true)
@@ -51,6 +76,25 @@ object Prefs {
         get() = bool("auto_next", true)
         set(v) = setBool("auto_next", v)
 
+    /** Playback speed, 0.25–4x with pitch correction (§35). */
+    var playbackSpeed: Float
+        get() = prefs.getFloat("playback_speed", 1f)
+        set(v) = prefs.edit()
+            .putFloat("playback_speed", v.coerceIn(0.25f, 4f)).apply()
+
+    // --- Language (§35: Arabic / French / English, French default) ---
+    /** "fr" (default) / "ar" / "en". Arabic is RTL, French/English LTR. */
+    var language: String
+        get() = str("language", "fr")
+        set(v) = setStr("language", v)
+
+    val appLocale: Locale
+        get() = when (language) {
+            "ar" -> Locale("ar")
+            "en" -> Locale.ENGLISH
+            else -> Locale.FRENCH
+        }
+
     // --- Network ---
     /** Selected DNS provider (plan 12-ج): "cloudflare" (default)
      *  or "google". Read at every lookup, so a switch in Settings
@@ -69,20 +113,18 @@ object Prefs {
         get() = prefs.getLong("last_db_backup_ms", 0L)
         set(v) = prefs.edit().putLong("last_db_backup_ms", v).apply()
 
-    // --- Competitive features (P0/P1, all OFF by default where they
-    //     touch the network; ON where they are purely local) ---
-    var volumeBoost: Boolean
-        get() = bool("volume_boost", false)
-        set(v) = setBool("volume_boost", v)
+    // --- Buffer & live (§35) ---
+    /** Buffer level: "safe" (default) / "balanced" / "low_latency". */
+    var bufferLevel: String
+        get() = str("buffer_level", "safe")
+        set(v) = setStr("buffer_level", v)
 
-    var nightMode: Boolean
-        get() = bool("night_mode", false)
-        set(v) = setBool("night_mode", v)
+    /** Live edge offset in seconds, 5–15 (§35). */
+    var liveOffsetSec: Int
+        get() = int("live_offset_sec", 10)
+        set(v) = setInt("live_offset_sec", v.coerceIn(5, 15))
 
-    var audioPassthrough: Boolean
-        get() = bool("audio_passthrough", true)
-        set(v) = setBool("audio_passthrough", v)
-
+    // --- Subtitles (§35) ---
     var subtitlesAutoDownload: Boolean
         get() = bool("subs_autodownload", false)
         set(v) = setBool("subs_autodownload", v)
@@ -92,10 +134,113 @@ object Prefs {
         get() = subtitlesAutoDownload
         set(v) { subtitlesAutoDownload = v }
 
+    /** ASS/SSA formatting support (on by default). */
+    var subtitleAssEnabled: Boolean
+        get() = bool("subtitle_ass_enabled", true)
+        set(v) = setBool("subtitle_ass_enabled", v)
+
+    /** Two subtitles at once. */
+    var dualSubtitles: Boolean
+        get() = bool("dual_subtitles", false)
+        set(v) = setBool("dual_subtitles", v)
+
+    /** Subtitle sync offset in milliseconds (positive = subtitles later). */
+    var subtitleSyncMs: Int
+        get() = int("subtitle_sync_ms", 0)
+        set(v) = setInt("subtitle_sync_ms", v)
+
+    // --- Audio (§35) ---
+    var volumeBoost: Boolean
+        get() = bool("volume_boost", false)
+        set(v) = setBool("volume_boost", v)
+
+    /** Volume boost ceiling in percent, 100–200 (default 200). */
+    var volumeBoostMaxPercent: Int
+        get() = int("volume_boost_max_percent", 200)
+        set(v) = setInt("volume_boost_max_percent", v.coerceIn(100, 200))
+
+    var nightMode: Boolean
+        get() = bool("night_mode", false)
+        set(v) = setBool("night_mode", v)
+
+    var audioPassthrough: Boolean
+        get() = bool("audio_passthrough", true)
+        set(v) = setBool("audio_passthrough", v)
+
+    /** Audio delay in milliseconds (lip-sync). */
+    var audioDelayMs: Int
+        get() = int("audio_delay_ms", 0)
+        set(v) = setInt("audio_delay_ms", v)
+
+    /** Extra delay compensating Bluetooth audio latency, in ms. */
+    var bluetoothDelayMs: Int
+        get() = int("bluetooth_delay_ms", 0)
+        set(v) = setInt("bluetooth_delay_ms", v)
+
     var equalizerEnabled: Boolean
         get() = bool("equalizer_enabled", false)
         set(v) = setBool("equalizer_enabled", v)
 
+    /** 10-band equalizer levels in dB, stored as a comma-separated string. */
+    var eqBands: FloatArray
+        get() {
+            val raw = prefs.getString("eq_bands", null) ?: return FloatArray(10)
+            val parts = raw.split(',').mapNotNull { it.toFloatOrNull() }
+            return if (parts.size == 10) parts.toFloatArray() else FloatArray(10)
+        }
+        set(v) = prefs.edit()
+            .putString("eq_bands", v.joinToString(",")).apply()
+
+    // --- Parental code (§41) ---
+    /**
+     * The 4-digit parental code, "" = not set. The code STAYS saved
+     * when parental control is disabled, and the same code is used
+     * again when it is re-enabled.
+     */
+    var parentalCode: String
+        get() = str("parental_code", "")
+        set(v) {
+            // Only a blank value or exactly 4 digits is stored.
+            if (v.isEmpty() || (v.length == 4 && v.all { it.isDigit() })) {
+                setStr("parental_code", v)
+            }
+        }
+
+    var parentalEnabled: Boolean
+        get() = bool("parental_enabled", false)
+        set(v) = setBool("parental_enabled", v)
+
+    fun isParentalCodeSet(): Boolean = parentalCode.length == 4
+
+    fun checkParentalCode(code: String): Boolean =
+        isParentalCodeSet() && code == parentalCode
+
+    /** Sets the code; returns false when it is not exactly 4 digits. */
+    fun setParentalCode(code: String): Boolean {
+        if (code.length != 4 || !code.all { it.isDigit() }) return false
+        setStr("parental_code", code)
+        return true
+    }
+
+    // --- Provider packages (§41) ---
+    /** New provider packages stay visible (on by default). */
+    var newPackagesVisible: Boolean
+        get() = bool("new_packages_visible", true)
+        set(v) = setBool("new_packages_visible", v)
+
+    // --- Screen (§35: overscan 0% / 2.5% / 5%, default 5%) ---
+    var overscanPercent: Float
+        get() = prefs.getFloat("overscan_percent", 5f)
+        set(v) = prefs.edit()
+            .putFloat("overscan_percent", v.coerceIn(0f, 5f)).apply()
+
+    // --- Updates (§35: manual check + automatic periodic check) ---
+    var updateCheckAuto: Boolean
+        get() = bool("update_check_auto", true)
+        set(v) = setBool("update_check_auto", v)
+
+    // --- Competitive features (P0/P1, all OFF by default where they
+    //     touch the network; ON where they are purely local) ---
     var castEnabled: Boolean
         get() = bool("cast_enabled", false)
         set(v) = setBool("cast_enabled", v)
@@ -107,6 +252,11 @@ object Prefs {
     var errorReporting: Boolean
         get() = bool("error_reporting", true)
         set(v) = setBool("error_reporting", v)
+
+    /** Alias for [errorReporting] (BUILD_SPEC §5 name). */
+    var crashReportsEnabled: Boolean
+        get() = errorReporting
+        set(v) { errorReporting = v }
 
     var pipAuto: Boolean
         get() = bool("pip_auto", true)
@@ -123,20 +273,6 @@ object Prefs {
     var kidsLock: Boolean
         get() = bool("kids_lock", false)
         set(v) = setBool("kids_lock", v)
-
-    var playbackSpeed: Float
-        get() = prefs.getFloat("playback_speed", 1f)
-        set(v) = prefs.edit().putFloat("playback_speed", v).apply()
-
-    /** 10-band equalizer levels in dB, stored as a comma-separated string. */
-    var eqBands: FloatArray
-        get() {
-            val raw = prefs.getString("eq_bands", null) ?: return FloatArray(10)
-            val parts = raw.split(',').mapNotNull { it.toFloatOrNull() }
-            return if (parts.size == 10) parts.toFloatArray() else FloatArray(10)
-        }
-        set(v) = prefs.edit()
-            .putString("eq_bands", v.joinToString(",")).apply()
 
     /** OpenSubtitles API key (empty = subtitle download off). */
     var openSubtitlesKey: String
