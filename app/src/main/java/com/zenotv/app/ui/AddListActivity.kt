@@ -21,7 +21,9 @@ import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
 import com.zenotv.app.data.AppDatabase
 import com.zenotv.app.data.PlaylistSourceEntity
+import com.zenotv.app.data.ProfileRepository
 import com.zenotv.app.data.SourceImporter
+import com.zenotv.app.data.SourceType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -255,7 +257,6 @@ class AddListActivity : FullScreenActivity() {
     }
 
     private fun importWithProgress(name: String, url: String) {
-        val dao = AppDatabase.get(this).libraryDao()
         val edit = editSource
         importing = true
         importProgress.visibility = View.VISIBLE
@@ -284,8 +285,23 @@ class AddListActivity : FullScreenActivity() {
                         importing = false
                         lifecycleScope.launch(Dispatchers.IO) {
                             if (edit != null) {
-                                dao.deleteBySource(edit.id)
-                                dao.deleteSource(edit.id)
+                                // Edit: the import went into the same
+                                // profile — only the name / URL change.
+                                // Fresh counts come from the import
+                                // itself (upsertSource would otherwise
+                                // restore the stale pre-import counts).
+                                // (upsertSource preserves createdAt
+                                // and lastImportAt.)
+                                AppDatabase.get(this@AddListActivity)
+                                    .libraryDao()
+                                    .upsertSource(
+                                        edit.copy(
+                                            name = name, url = url,
+                                            channelCount = p.loaded.channels,
+                                            filmCount = p.loaded.films,
+                                            seriesCount = p.loaded.series
+                                        )
+                                    )
                             }
                             withContext(Dispatchers.Main) { importFinished(p) }
                         }
@@ -302,7 +318,29 @@ class AddListActivity : FullScreenActivity() {
             }
         }
         lifecycleScope.launch {
-            SourceImporter.importM3uUrl(name, url, dao, onProgress)
+            val db = AppDatabase.get(this@AddListActivity)
+            if (edit != null) {
+                // Edit = re-import into the SAME profile: no new
+                // profile is created, so the 20-profile limit cannot
+                // block an edit, and ids (favorites, §41 state)
+                // survive the refresh (SourceImporter matches by
+                // natural key).
+                SourceImporter.importM3uUrl(edit.id, url, db, onProgress)
+            } else {
+                // New list: the profile is created first — the
+                // 20-profile limit is enforced here, at creation.
+                val profile = ProfileRepository(db)
+                    .create(name, SourceType.M3U_URL, url)
+                    .getOrElse {
+                        onProgress(
+                            SourceImporter.ImportProgress.Failed(
+                                it.message ?: "profiles"
+                            )
+                        )
+                        return@launch
+                    }
+                SourceImporter.importM3uUrl(profile.id, url, db, onProgress)
+            }
         }
     }
 
@@ -311,11 +349,10 @@ class AddListActivity : FullScreenActivity() {
         val dao = AppDatabase.get(this).libraryDao()
         val edit = editSource
         withContext(Dispatchers.IO) {
-            if (edit != null) {
-                dao.deleteBySource(edit.id)
-                dao.deleteSource(edit.id)
-            }
-            val sourceId = UUID.randomUUID().toString()
+            // Edit: reuse the same profile id (no 20-limit failure,
+            // favorites kept) — only its items are replaced.
+            val sourceId = edit?.id ?: UUID.randomUUID().toString()
+            if (edit != null) dao.deleteBySource(edit.id)
             dao.upsertSource(
                 PlaylistSourceEntity(
                     id = sourceId, name = name, kind = "M3U8_URL", url = url,
@@ -348,7 +385,6 @@ class AddListActivity : FullScreenActivity() {
     }
 
     private fun importLocal(name: String, uri: Uri) {
-        val dao = AppDatabase.get(this).libraryDao()
         val edit = editSource
         importing = true
         importProgress.visibility = View.VISIBLE
@@ -377,8 +413,20 @@ class AddListActivity : FullScreenActivity() {
                         importing = false
                         lifecycleScope.launch(Dispatchers.IO) {
                             if (edit != null) {
-                                dao.deleteBySource(edit.id)
-                                dao.deleteSource(edit.id)
+                                // Same profile, new file: the name the
+                                // user typed is kept (the old path
+                                // hardcoded "Fichier local"). Fresh
+                                // counts come from the import itself.
+                                AppDatabase.get(this@AddListActivity)
+                                    .libraryDao()
+                                    .upsertSource(
+                                        edit.copy(
+                                            name = name, url = uri.toString(),
+                                            channelCount = p.loaded.channels,
+                                            filmCount = p.loaded.films,
+                                            seriesCount = p.loaded.series
+                                        )
+                                    )
                             }
                             withContext(Dispatchers.Main) { importFinished(p) }
                         }
@@ -394,7 +442,30 @@ class AddListActivity : FullScreenActivity() {
                 }
             }
         }
-        lifecycleScope.launch { SourceImporter.importLocalM3u(this@AddListActivity, uri, dao, onProgress) }
+        lifecycleScope.launch {
+            val db = AppDatabase.get(this@AddListActivity)
+            if (edit != null) {
+                SourceImporter.importLocalM3u(
+                    edit.id, this@AddListActivity, uri, db, onProgress
+                )
+            } else {
+                // New list: create the profile first with the name
+                // the user typed (no more "Fichier local").
+                val profile = ProfileRepository(db)
+                    .create(name, SourceType.M3U_FILE, uri.toString())
+                    .getOrElse {
+                        onProgress(
+                            SourceImporter.ImportProgress.Failed(
+                                it.message ?: "profiles"
+                            )
+                        )
+                        return@launch
+                    }
+                SourceImporter.importLocalM3u(
+                    profile.id, this@AddListActivity, uri, db, onProgress
+                )
+            }
+        }
     }
 
     private fun importFinished(p: SourceImporter.ImportProgress.Done) {

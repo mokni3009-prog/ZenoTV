@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceView
+import com.zenotv.app.feature.AudioFxManager
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -173,7 +174,10 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         surfaceView?.let { attachToSurface(mp, it) }
         // Apply the pending speed/volume (set before prepare).
         mp.setRate(pendingSpeed)
-        mp.setVolume((pendingVolume * 100).toInt().coerceIn(0, 200))
+        // Gain stage (integration): the 100..200% boost uses the
+        // soft-knee curve (AudioFxManager.boostedGain), not the raw
+        // linear fraction — libVLC volume is 0..200.
+        mp.setVolume((AudioFxManager.boostedGain(pendingVolume) * 100).toInt().coerceIn(0, 200))
         mp.play()
         // Seek after play: libVLC ignores setTime before playback starts.
         if (startPositionMs > 0) {
@@ -239,7 +243,10 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         pendingVolume = volume
         // libVLC volume is 0..200 — the 100..200 range is the in-app
         // boost (device already at max), same rule as Zeno Play.
-        mediaPlayer?.setVolume((volume * 100).toInt().coerceIn(0, 200))
+        // Gain stage (integration): soft-knee curve, not raw linear.
+        mediaPlayer?.setVolume(
+            (AudioFxManager.boostedGain(volume) * 100).toInt().coerceIn(0, 200)
+        )
     }
 
     override fun selectAudioTrack(id: String?) {

@@ -274,6 +274,14 @@ class LiveTvActivity : FullScreenActivity() {
                 channelSources,
                 channelSources.firstOrNull { it.id == item.id }
             )
+            // Seed CH PREV: the preview plays through play(), not
+            // zapTo(), so the controller history starts empty —
+            // the session's previous channel fills it.
+            ZenoTvApp.controller.setPreviousChannel(
+                UiSession.previousChannelId?.let { id ->
+                    channelSources.firstOrNull { it.id == id }
+                }
+            )
         }
     }
 

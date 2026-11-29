@@ -113,7 +113,11 @@ interface IPlayerEngine {
     fun release()
     fun seekTo(positionMs: Long)
     fun setSpeed(speed: Float)
-    fun setVolume(volume: Float) // 0..1 — the app volume at the Controller
+    fun setVolume(volume: Float) // 0..2 fraction from the Controller
+    // (0..1 = device volume share, 1..2 = in-app boost). Each engine
+    // applies AudioFxManager.boostedGain() (soft knee to 200%) at its
+    // own gain stage: ExoPlayer GainAudioProcessor, VLC 0..200,
+    // mpv volume property 0..200.
     fun selectAudioTrack(id: String?)
     fun selectSubtitleTrack(id: String?)
     fun attachSurface(surface: Any?)

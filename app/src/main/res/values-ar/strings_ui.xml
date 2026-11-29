@@ -109,8 +109,6 @@
     <string name="ui_engine_exo">ExoPlayer</string>
     <string name="ui_engine_vlc">VLC</string>
     <string name="ui_engine_mpv">mpv</string>
-    <string name="ui_engine_mpv_soon">mpv — قريبًا</string>
-    <string name="ui_engine_mpv_unavailable">محرك mpv غير مدمج بعد في هذه النسخة — يبقى الوضع الافتراضي.</string>
     <string name="ui_settings_language">اللغة</string>
     <string name="ui_settings_language_desc">لغة الواجهة. العربية تُعرض من اليمين إلى اليسار.</string>
     <string name="ui_lang_fr">Français</string>

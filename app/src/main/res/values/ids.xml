@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Marks a row view wired to LongPressRing.attach() (rule 13):
+         the remote long-press ring only starts on these views. -->
+    <item name="long_press_ring_attached" type="id" />
+</resources>

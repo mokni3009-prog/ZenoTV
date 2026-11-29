@@ -67,7 +67,8 @@ class PackageAdapter(
             itemView.alpha = if (packageName in hidden) 0.45f else 1f
             lock.visibility = if (packageName in locked) View.VISIBLE else View.GONE
             itemView.setOnClickListener { onClick(packageName) }
-            itemView.setOnLongClickListener {
+            // Long-press progress ring (rule 13) around the row.
+            LongPressRing.attach(itemView) {
                 onLongPress?.invoke(packageName)
                 onLongPress != null
             }
@@ -126,7 +127,8 @@ class ChannelRowAdapter(
             // The star is excluded from long-press (rule 6.1).
             star.setOnClickListener { onStar(item) }
             itemView.setOnClickListener { onClick(item) }
-            itemView.setOnLongClickListener {
+            // Long-press progress ring (rule 13) around the row.
+            LongPressRing.attach(itemView) {
                 onLongPress?.invoke(item)
                 onLongPress != null
             }
@@ -194,7 +196,8 @@ class PosterAdapter(
                 itemView.scaleY = 1f
             }
             itemView.setOnClickListener { onClick(item) }
-            itemView.setOnLongClickListener {
+            // Long-press progress ring (rule 13) around the poster.
+            LongPressRing.attach(itemView) {
                 onLongPress?.invoke(item)
                 onLongPress != null
             }
@@ -297,7 +300,8 @@ class ProfileAdapter(
             switch.setOnCheckedChangeListener { _, checked -> onToggle(source, checked) }
             view.findViewById<View>(R.id.btnEditProfile).setOnClickListener { onEdit(source) }
             view.findViewById<View>(R.id.btnDeleteProfile).setOnClickListener { onDelete(source) }
-            itemView.setOnLongClickListener {
+            // Long-press progress ring (rule 13) around the card.
+            LongPressRing.attach(itemView) {
                 onLongPress?.invoke(source)
                 onLongPress != null
             }

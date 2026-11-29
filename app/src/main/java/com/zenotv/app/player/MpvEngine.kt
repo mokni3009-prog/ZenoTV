@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceView
 import com.zenotv.app.VlcUserAgent
+import com.zenotv.app.feature.AudioFxManager
 import `is`.xyz.mpv.MPVLib
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -458,7 +459,12 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
         pendingVolume = volume.coerceIn(0f, 2f)
         if (created) {
             runCatching {
-                MPVLib.setPropertyDouble("volume", (pendingVolume * 100).toDouble())
+                // Gain stage (integration): soft-knee curve, not raw
+                // linear — mpv volume property is 0..200.
+                MPVLib.setPropertyDouble(
+                    "volume",
+                    (AudioFxManager.boostedGain(pendingVolume) * 100).toDouble()
+                )
             }
         }
     }

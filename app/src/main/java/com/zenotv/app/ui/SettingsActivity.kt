@@ -20,7 +20,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import com.zenotv.app.Prefs
 import com.zenotv.app.R
+import com.zenotv.app.data.AppDatabase
 import com.zenotv.app.data.DeviceStorage
+import com.zenotv.app.data.ManagementRepository
 import com.zenotv.app.report.ErrorReporter
 import com.zenotv.app.update.UpdateChecker
 import kotlinx.coroutines.Dispatchers
@@ -37,8 +39,9 @@ import kotlinx.coroutines.withContext
  *
  * Engine (4 choices): Par défaut = ExoPlayer -> VLC -> mpv chain;
  * ExoPlayer / VLC / mpv alone (a chosen engine never switches —
- * failure shows «Lecture impossible»). The choice is mirrored into
- * Prefs.defaultEngine, which the PlayerController reads.
+ * failure shows «Lecture impossible»). The choice lives in Prefs
+ * (UiPrefs.engineMode is an alias over it), which the
+ * PlayerController reads.
  */
 class SettingsActivity : FullScreenActivity() {
 
@@ -157,6 +160,13 @@ class SettingsActivity : FullScreenActivity() {
                 getString(R.string.ui_settings_reset_confirm)
             ) {
                 ManageStore.resetAll(this)
+                // The Room management columns (§41) are the second
+                // store — reset them too, so no store survives.
+                lifecycleScope.launch(Dispatchers.IO) {
+                    ManagementRepository(
+                        AppDatabase.get(this@SettingsActivity)
+                    ).resetLists()
+                }
                 Toast.makeText(this, R.string.ui_settings_reset_done, Toast.LENGTH_SHORT).show()
             }
         }
@@ -252,14 +262,9 @@ class SettingsActivity : FullScreenActivity() {
     }
 
     private fun setEngine(mode: String) {
+        // UiPrefs.engineMode IS Prefs.engineMode now (single §35
+        // store) — the controller reads it from the next playback.
         UiPrefs.engineMode = mode
-        // Mirror into Prefs so the PlayerController uses it.
-        Prefs.defaultEngine = when (mode) {
-            UiPrefs.ENGINE_EXO -> "exo"
-            UiPrefs.ENGINE_VLC -> "vlc"
-            UiPrefs.ENGINE_MPV -> "mpv"
-            else -> "auto"
-        }
         refreshEngineButtons()
     }
 

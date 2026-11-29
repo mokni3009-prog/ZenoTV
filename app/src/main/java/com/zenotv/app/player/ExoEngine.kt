@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import com.zenotv.app.feature.AudioFxManager
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -333,7 +334,10 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // Apply the pending speed/volume (set before prepare).
         p.setPlaybackSpeed(pendingSpeed)
         p.volume = pendingVolume.coerceIn(0f, 1f)
-        gainProcessor.gain = if (pendingVolume > 1f) pendingVolume else 1f
+        // Gain stage (integration): the 100..200% boost uses the
+        // soft-knee curve, not the raw linear fraction.
+        gainProcessor.gain =
+            if (pendingVolume > 1f) AudioFxManager.boostedGain(pendingVolume) else 1f
         applyQualityPolicy()
         startPositionLoop()
     }
@@ -409,7 +413,10 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // the extra gain comes from the audio processor (up to +100%).
         pendingVolume = volume
         player?.volume = volume.coerceIn(0f, 1f)
-        gainProcessor.gain = if (volume > 1f) volume else 1f
+        // Gain stage (integration): the 100..200% boost uses the
+        // soft-knee curve, not the raw linear fraction.
+        gainProcessor.gain =
+            if (volume > 1f) AudioFxManager.boostedGain(volume) else 1f
     }
 
     fun audioSessionId(): Int = player?.audioSessionId ?: 0

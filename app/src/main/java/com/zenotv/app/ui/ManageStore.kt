@@ -6,11 +6,21 @@ import android.content.Context
  * Management state (§41) — hidden / reordered / locked / moved
  * packages and channels, user-created packages, "Ma liste".
  *
- * Stored in its own SharedPreferences file on purpose: the Room
- * schema (AppDatabase) belongs to another owner, so the UI layer
- * keeps §41 overrides here. Content itself stays in Room; these
- * overrides only filter / reorder / relabel it at display time, and
- * "Réinitialiser les listes" (Setting) clears them all.
+ * INTEGRATION (v1.0.0) — why this store still exists: the UI reads
+ * content through the legacy projection (LibraryItemEntity, see
+ * AppDatabase header), which does not surface the Room management
+ * columns (hidden / locked / sortOrder / packageId on
+ * Package/Channel/Movie/Series) — so the UI cannot be pointed at
+ * ManagementRepository without rewriting every list screen to the
+ * new model (LiveTvActivity, VodActivity, ManageDialog,
+ * ContentStore). That rewrite is out of scope for this pass: the
+ * live §41 store stays here, and the Room columns stay the
+ * persistence target for that future migration. The two stores
+ * cannot disagree at runtime today — nothing writes the Room
+ * columns from the UI — and "Réinitialiser les listes"
+ * (SettingsActivity) now clears BOTH stores, so a reset can never
+ * leave one behind. Content itself stays in Room; these overrides
+ * only filter / reorder / relabel it at display time.
  */
 object ManageStore {
     private const val NAME = "zeno_tv_manage"

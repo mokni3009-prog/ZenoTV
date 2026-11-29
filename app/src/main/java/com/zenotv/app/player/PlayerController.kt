@@ -160,8 +160,18 @@ class PlayerController(private val context: Context) {
         // switch (plan §6, strict rule). The choice applies from
         // the next playback — never mid-playback.
         coordinator.setSingleEngineMode(mode != EngineRouter.Mode.AUTO)
-        val first = stability.stickyEngine
-            ?: EngineRouter.firstEngine(source, mode, EngineId.EXO)
+        // INTEGRATION: the sticky engine is an AUTO-mode memory only
+        // (the engine that won a fallback earlier in the session). In
+        // a single-engine mode the chosen engine is the ONLY engine
+        // (plan §6, strict rule) — a stale sticky EXO/VLC must never
+        // override the user's mpv-only (or exo/vlc-only) choice on
+        // the next play().
+        val first = if (mode == EngineRouter.Mode.AUTO) {
+            stability.stickyEngine
+                ?: EngineRouter.firstEngine(source, mode, EngineId.EXO)
+        } else {
+            EngineRouter.firstEngine(source, mode, EngineId.EXO)
+        }
         currentSource = source
         snapshot = PlaybackSnapshot(
             positionMs = startPositionMs,
@@ -564,6 +574,17 @@ class PlayerController(private val context: Context) {
         } ?: -1
     }
 
+    /**
+     * Seed the CH PREV history from outside the controller (the Live
+     * TV preview plays through [play], not [zapTo], so a fresh player
+     * would otherwise start with an empty history). The UI calls this
+     * with the session's previous channel when it hands over the
+     * channel list. Passing null clears the history.
+     */
+    fun setPreviousChannel(source: PlaySource?) {
+        previousChannel = source
+    }
+
     /** Play [source] as a zap: remembers the previous channel first. */
     private fun zapTo(source: PlaySource) {
         val current = currentSource
@@ -590,14 +611,16 @@ class PlayerController(private val context: Context) {
     }
 
     /** Back to the channel playing before the current one (CH PREV).
-     *  Does nothing when there is no previous channel yet. */
-    fun playPreviousChannel() {
-        val prev = previousChannel ?: return
+     *  Returns false when there is no previous channel yet, so the
+     *  UI can fall back to its session history. */
+    fun playPreviousChannel(): Boolean {
+        val prev = previousChannel ?: return false
         val current = currentSource
         previousChannel = current
         channelIndex = channelList.indexOfFirst { it.id == prev.id }
         play(prev)
         _events.tryEmit(UiEvent.ChannelChanged(prev))
+        return true
     }
 
     /** Zap to a channel by its number (0-9 digit keys on the remote).

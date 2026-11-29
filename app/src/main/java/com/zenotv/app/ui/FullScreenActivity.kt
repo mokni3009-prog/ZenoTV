@@ -167,6 +167,23 @@ abstract class FullScreenActivity : AppCompatActivity() {
                 return true
             }
         }
+        // Long-press progress ring (rule 13) for the remote: the
+        // first Enter / DPAD_CENTER down starts the ring on the
+        // focused row; the framework fires the row's long-click at
+        // 500 ms. Key-up (or any other key) cancels it. Only rows
+        // wired through LongPressRing.attach() are eligible.
+        if (event.keyCode == KeyEvent.KEYCODE_ENTER ||
+            event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+        ) {
+            val focused = currentFocus
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                focused?.getTag(R.id.long_press_ring_attached) == true
+            ) {
+                LongPressRing.start(focused)
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                focused?.let { LongPressRing.cancel(it) }
+            }
+        }
         return super.dispatchKeyEvent(event)
     }
 

@@ -453,9 +453,12 @@ interface CatalogDao {
     @Query("DELETE FROM channels WHERE profileId = :profileId AND id NOT IN (:keepIds)")
     suspend fun deleteChannelsNotIn(profileId: String, keepIds: List<String>)
 
+    // Channels carry no resume columns (BUILD_SPEC §2: a channel
+    // has only lastPlayedAt — resume lives on movies / series /
+    // episodes). The old query referenced resumePositionSec /
+    // resumePercent on channels and broke KSP (no such column).
     @Query(
-        "UPDATE channels SET resumePositionSec = 0, resumePercent = 0, " +
-            "lastPlayedAt = :now, updatedAt = :now WHERE id = :id"
+        "UPDATE channels SET lastPlayedAt = :now, updatedAt = :now WHERE id = :id"
     )
     suspend fun markChannelPlayed(id: String, now: Long = System.currentTimeMillis())
 

@@ -189,6 +189,14 @@ class PlayerActivity : FullScreenActivity() {
                     sources,
                     sources.firstOrNull { it.id == currentItemId }
                 )
+                // Seed CH PREV from the session: this player opened
+                // from the Live TV preview (play(), not zapTo()), so
+                // the controller history starts empty without it.
+                controller.setPreviousChannel(
+                    UiSession.previousChannelId?.let { id ->
+                        sources.firstOrNull { it.id == id }
+                    }
+                )
             }
             // Notification Previous / Next buttons zap channels in
             // Live (without these hooks they fall back to ±10 s).
@@ -408,18 +416,23 @@ class PlayerActivity : FullScreenActivity() {
     private fun playChannelDirect(channel: LibraryItemEntity) {
         val source = channelSources.firstOrNull { it.id == channel.id }
             ?: ContentStore.playSourceOf(channel, isLive = true)
+        // Keep the controller history in sync: this play bypasses
+        // zapTo(), so the current channel becomes "previous" by hand.
+        controller.setPreviousChannel(
+            channelSources.firstOrNull { it.id == currentItemId }
+        )
         controller.play(source)
         onChannelChanged(source)
     }
 
     /**
-     * CH PREV: the controller owns the history once zapping started
-     * in this player — but a fresh player has no controller history
-     * yet (the Live TV preview plays bypass zapTo), so the session's
-     * previous channel seeds the first press. Afterwards both
-     * histories agree (ChannelChanged keeps the session in sync).
+     * CH PREV: the controller owns the history once it is seeded (at
+     * setup, from the session) and kept in sync by zapTo / Channel
+     * Changed. The session history is only the fallback, for a
+     * previous channel that is not in the current list.
      */
     private fun playPreviousChannel() {
+        if (controller.playPreviousChannel()) return
         val sessionPrev = UiSession.previousChannelId
         if (sessionPrev != null && sessionPrev != currentItemId) {
             lifecycleScope.launch {
@@ -437,7 +450,7 @@ class PlayerActivity : FullScreenActivity() {
             }
             return
         }
-        controller.playPreviousChannel()
+        // No previous channel anywhere: silent, as before.
     }
 
     // --- episodes --------------------------------------------------------

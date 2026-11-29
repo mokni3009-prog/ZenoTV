@@ -3,7 +3,6 @@ package com.zenotv.app.data
 import com.zenotv.app.DnsConfig
 import com.zenotv.app.Prefs
 import com.zenotv.app.VlcUserAgent
-import com.zenotv.app.ZenoTvApp
 
 import android.content.Context
 import android.net.Uri
@@ -161,41 +160,13 @@ object SourceImporter {
         importReader(profileId, uri.toString(), reader, db, onProgress)
     }
 
-    // ------------------------------------------------------------------
-    // Legacy overloads — create a profile, then import into it.
-    // Kept so the current UI compiles; new code creates the profile
-    // first (ProfileRepository) and calls the primary API above.
-    // ------------------------------------------------------------------
-
-    @Deprecated("Create the profile with ProfileRepository, then use importM3uUrl(profileId, …).")
-    suspend fun importM3uUrl(
-        name: String, url: String, @Suppress("UNUSED_PARAMETER") dao: LibraryDao,
-        onProgress: (ImportProgress) -> Unit
-    ): SourceCounts? = withContext(Dispatchers.IO) {
-        val db = AppDatabase.get(ZenoTvApp.instance)
-        val profile = ProfileRepository(db)
-            .create(name, SourceType.M3U_URL, url)
-            .getOrElse {
-                onProgress(ImportProgress.Failed(it.message ?: "profiles"))
-                return@withContext null
-            }
-        importM3uUrl(profile.id, url, db, onProgress)?.discovered
-    }
-
-    @Deprecated("Create the profile with ProfileRepository, then use importLocalM3u(profileId, …).")
-    suspend fun importLocalM3u(
-        context: Context, uri: Uri, @Suppress("UNUSED_PARAMETER") dao: LibraryDao,
-        onProgress: (ImportProgress) -> Unit
-    ): SourceCounts? = withContext(Dispatchers.IO) {
-        val db = AppDatabase.get(ZenoTvApp.instance)
-        val profile = ProfileRepository(db)
-            .create("Fichier local", SourceType.M3U_FILE, uri.toString())
-            .getOrElse {
-                onProgress(ImportProgress.Failed(it.message ?: "profiles"))
-                return@withContext null
-            }
-        importLocalM3u(profile.id, context, uri, db, onProgress)?.discovered
-    }
+    // The old create-then-import overloads were removed in the
+    // integration pass: AddListActivity now creates the profile
+    // first (ProfileRepository) and calls the primary API above, so
+    // an edit re-imports into the SAME profile instead of creating
+    // a new one (which failed at the 20-profile limit and lost
+    // favorites / §41 state) — and a local file keeps the name the
+    // user typed instead of "Fichier local".
 
     // ------------------------------------------------------------------
     // Shared parse + load
