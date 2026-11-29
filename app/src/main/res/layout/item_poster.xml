@@ -1,22 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 2:3 poster card (prototype §1). -->
+<!-- 2:3 poster card — UI_SPEC §3.4: portrait 2:3 (120dp x 180dp), rating
+     badge on the poster, title below (ellipsised with ".."), 14dp gap
+     between posters (RecyclerView item decoration in code), selected =
+     gradient frame + glow (applied in code). Poster placeholder:
+     gradient + big serif initials (set in code). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
+    android:layout_width="120dp"
     android:layout_height="wrap_content"
+    android:clickable="true"
+    android:focusable="true"
     android:orientation="vertical"
     android:padding="4dp">
 
     <FrameLayout
+        android:id="@+id/posterFrame"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content">
+        android:layout_height="180dp"
+        android:background="@drawable/bg_poster">
 
-        <ImageView
-            android:id="@+id/posterImage"
-            android:layout_width="match_parent"
-            android:layout_height="180dp"
-            android:background="@drawable/bg_poster"
-            android:contentDescription="@string/poster"
-            android:scaleType="centerCrop" />
+        <TextView
+            android:id="@+id/posterInitials"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:textColor="#ecf3ff"
+            android:textSize="36sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/posterBadge"
@@ -24,23 +33,27 @@
             android:layout_height="wrap_content"
             android:layout_gravity="top|end"
             android:layout_margin="6dp"
-            android:background="@drawable/bg_chip"
+            android:background="@drawable/bg_chip_selected"
             android:paddingStart="6dp"
             android:paddingEnd="6dp"
             android:paddingTop="2dp"
             android:paddingBottom="2dp"
-            android:textColor="@color/cyan"
+            android:textColor="#04101f"
             android:textSize="11sp"
+            android:textStyle="bold"
             android:visibility="gone" />
 
-        <ImageView
-            android:id="@+id/posterFav"
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:layout_gravity="top|start"
-            android:layout_margin="6dp"
-            android:src="@drawable/ic_heart"
-            android:tint="@color/gold"
+        <ProgressBar
+            android:id="@+id/posterProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:layout_gravity="bottom"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="4dp"
+            android:layout_marginBottom="4dp"
+            android:max="100"
+            android:progressTint="#ffc94d"
             android:visibility="gone" />
     </FrameLayout>
 
@@ -49,17 +62,18 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:ellipsize="marquee"
-        android:marqueeRepeatLimit="marquee_forever"
-        android:singleLine="true"
-        android:textColor="@color/text_primary"
-        android:textSize="14sp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="#ecf3ff"
+        android:textSize="13sp"
         android:textStyle="bold" />
 
     <TextView
         android:id="@+id/posterMeta"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="@color/text_muted"
-        android:textSize="12sp" />
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="#64769c"
+        android:textSize="11sp" />
 </LinearLayout>

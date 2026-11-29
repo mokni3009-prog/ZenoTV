@@ -1,0 +1,247 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Zeno TV UI strings — French (default). UI_SPEC §4. New strings live
+     here only; strings.xml is NOT modified. -->
+<resources>
+    <!-- Side rail (6 items, in order — no logo, no profile name) -->
+    <string name="ui_rail_live">Live TV</string>
+    <string name="ui_rail_movies">Movies</string>
+    <string name="ui_rail_series">Séries</string>
+    <string name="ui_rail_favori">Favori</string>
+    <string name="ui_rail_setting">Setting</string>
+    <string name="ui_rail_profile">Profile</string>
+
+    <!-- Exit rule -->
+    <string name="ui_press_again_to_quit">Appuyez à nouveau pour quitter</string>
+    <string name="ui_quit_title">Quitter Zeno TV ?</string>
+    <string name="ui_quit_message">Voulez-vous vraiment quitter Zeno TV ?</string>
+    <string name="ui_quit">Quitter</string>
+    <string name="ui_cancel">Annuler</string>
+    <string name="ui_ok">OK</string>
+    <string name="ui_back">Retour</string>
+    <string name="ui_close">Fermer</string>
+    <string name="ui_save">Enregistrer</string>
+    <string name="ui_retry">Réessayer</string>
+    <string name="ui_not_available_here">Non disponible ici</string>
+    <string name="ui_mic_not_available">Recherche vocale non disponible ici</string>
+
+    <!-- Add list (3 methods only — no Stalker, no demo) -->
+    <string name="ui_add_list_title">Ajouter une liste</string>
+    <string name="ui_add_list_desc">Choisissez la méthode de connexion à votre liste.</string>
+    <string name="ui_method_m3u">Lien M3U</string>
+    <string name="ui_method_m3u_desc">Une adresse de liste complète</string>
+    <string name="ui_method_m3u8">Lien M3U8</string>
+    <string name="ui_method_m3u8_desc">Un flux HLS direct</string>
+    <string name="ui_method_file">Fichier M3U local</string>
+    <string name="ui_method_file_desc">Un fichier stocké sur l\'appareil</string>
+    <string name="ui_list_name">Nom de la liste</string>
+    <string name="ui_list_name_default">Ma liste</string>
+    <string name="ui_url_m3u">Adresse de la liste (M3U)</string>
+    <string name="ui_url_m3u8">Adresse du flux (M3U8)</string>
+    <string name="ui_paste">Coller</string>
+    <string name="ui_add_list_btn">Ajouter la liste</string>
+    <string name="ui_load_btn">Charger</string>
+    <string name="ui_choose_file">Choisir un fichier .m3u</string>
+    <string name="ui_file_note">Le fichier est lu depuis la mémoire de l\'appareil, rien n\'est envoyé.</string>
+    <string name="ui_open_list">Ouvrir la liste</string>
+    <string name="ui_loading_list">Chargement de la liste…</string>
+    <string name="ui_analyzing">Analyse du contenu…</string>
+    <string name="ui_imported_counts">%1$d chaînes · %2$d films · %3$d séries découvertes</string>
+    <string name="ui_error_invalid_url">Veuillez coller une adresse valide (http:// ou https://).</string>
+    <string name="ui_error_choose_file">Veuillez d\'abord choisir un fichier .m3u.</string>
+    <string name="ui_error_import">Échec du chargement : %1$s</string>
+    <string name="ui_import_done">Liste ajoutée : %1$d chaînes · %2$d films · %3$d séries</string>
+
+    <!-- Live TV -->
+    <string name="ui_packages_title">Liste Packages</string>
+    <string name="ui_channels_title">Liste Channels</string>
+    <string name="ui_search_hint">Rechercher…</string>
+    <string name="ui_no_channel_in_category">Aucune chaîne dans cette catégorie.</string>
+    <string name="ui_no_package_found">Aucun package trouvé.</string>
+    <string name="ui_double_click_hint">Cliquez 2 fois sur une chaîne pour le plein écran</string>
+    <string name="ui_channel_not_found">Chaîne introuvable</string>
+    <string name="ui_no_prev_channel">Aucune chaîne précédente.</string>
+    <string name="ui_no_content">Aucun contenu disponible.</string>
+
+    <!-- Movies / Séries -->
+    <string name="ui_position">%1$d / %2$d</string>
+    <string name="ui_details">Détails</string>
+    <string name="ui_play">Lecture</string>
+    <string name="ui_favorite">Favori</string>
+    <string name="ui_director">Réalisateur</string>
+    <string name="ui_cast">Acteurs</string>
+    <string name="ui_similar">Titres similaires</string>
+    <string name="ui_seasons_episodes">Saisons &amp; Épisodes</string>
+    <string name="ui_season">Saison %1$d</string>
+    <string name="ui_episodes_count">%1$d épisodes</string>
+    <string name="ui_seasons_count">%1$d saisons</string>
+    <string name="ui_my_list">Ma liste</string>
+    <string name="ui_added_my_list">Ajouté à Ma liste</string>
+    <string name="ui_removed_my_list">Retiré de Ma liste</string>
+    <string name="ui_added_fav">Ajouté aux favoris</string>
+    <string name="ui_removed_fav">Retiré des favoris</string>
+    <string name="ui_episode">Épisode %1$d</string>
+    <string name="ui_duration_unknown">Durée inconnue</string>
+
+    <!-- Favorites -->
+    <string name="ui_fav_channels">Chaînes favorites</string>
+    <string name="ui_fav_movies">Films favoris</string>
+    <string name="ui_fav_series">Séries favorites</string>
+    <string name="ui_no_fav">Aucun favori</string>
+    <string name="ui_go_live">Aller à Live TV</string>
+    <string name="ui_go_movies">Aller à Movies</string>
+    <string name="ui_go_series">Aller à Séries</string>
+
+    <!-- Profiles (max 20) -->
+    <string name="ui_profiles_title">Mes profils</string>
+    <string name="ui_add_profile">Ajouter un profil</string>
+    <string name="ui_edit_profile">Modifier le profil</string>
+    <string name="ui_profiles_count">%1$d / 20 profils</string>
+    <string name="ui_limit_reached">Limite atteinte : 20 profils maximum.</string>
+    <string name="ui_no_active_profile">Aucun profil actif</string>
+    <string name="ui_no_active_profile_desc">Activez au moins un profil pour afficher son contenu ici.</string>
+    <string name="ui_go_profiles">Aller aux profils</string>
+    <string name="ui_active">ACTIF</string>
+    <string name="ui_inactive">INACTIF</string>
+    <string name="ui_edit">Modifier</string>
+    <string name="ui_delete">Supprimer</string>
+    <string name="ui_delete_profile_title">Supprimer ce profil ?</string>
+    <string name="ui_delete_profile_message">« %1$s » et tout son contenu seront supprimés définitivement.</string>
+    <string name="ui_profile_added">Profil ajouté et activé</string>
+    <string name="ui_profile_updated">Profil mis à jour</string>
+    <string name="ui_profile_deleted">Profil supprimé</string>
+    <string name="ui_profile_on">Profil activé</string>
+    <string name="ui_profile_off">Profil désactivé</string>
+    <string name="ui_profile_counts">%1$d packages · %2$d chaînes · %3$d films · %4$d séries</string>
+    <string name="ui_profile_type_m3u">Lien M3U</string>
+    <string name="ui_profile_type_m3u8">Lien M3U8</string>
+    <string name="ui_profile_type_file">Fichier M3U local</string>
+    <string name="ui_no_profiles">Aucun profil pour le moment.</string>
+
+    <!-- Settings -->
+    <string name="ui_settings_title">Setting</string>
+    <string name="ui_settings_engine">Moteur de lecture</string>
+    <string name="ui_settings_engine_desc">« Par défaut » enchaîne les moteurs en cas d\'échec : ExoPlayer, puis VLC, puis mpv. Un moteur choisi seul ne bascule jamais : en cas d\'échec, un message « Lecture impossible » s\'affiche.</string>
+    <string name="ui_engine_default">Par défaut</string>
+    <string name="ui_engine_exo">ExoPlayer</string>
+    <string name="ui_engine_vlc">VLC</string>
+    <string name="ui_engine_mpv">mpv</string>
+    <string name="ui_engine_mpv_soon">mpv — bientôt</string>
+    <string name="ui_engine_mpv_unavailable">Le moteur mpv n\'est pas encore intégré dans cette version — le mode Par défaut est conservé.</string>
+    <string name="ui_settings_language">Langue</string>
+    <string name="ui_settings_language_desc">La langue de l\'interface. L\'arabe s\'affiche de droite à gauche.</string>
+    <string name="ui_lang_fr">Français</string>
+    <string name="ui_lang_ar">العربية</string>
+    <string name="ui_lang_en">English</string>
+    <string name="ui_settings_dns">DNS</string>
+    <string name="ui_settings_dns_desc">Serveur DNS utilisé pour résoudre les adresses des flux.</string>
+    <string name="ui_dns_cloudflare">Cloudflare (1.1.1.1)</string>
+    <string name="ui_dns_google">Google (8.8.8.8)</string>
+    <string name="ui_dns_note_vlc">Le moteur VLC utilise le DNS du système.</string>
+    <string name="ui_settings_current_list">Liste actuelle</string>
+    <string name="ui_settings_change_list">Changer de liste</string>
+    <string name="ui_settings_parental">Code parental</string>
+    <string name="ui_settings_parental_desc">Code à 4 chiffres pour verrouiller les paquets. Le code reste enregistré même si le verrouillage est désactivé.</string>
+    <string name="ui_parental_set">Définir le code</string>
+    <string name="ui_parental_change">Changer le code</string>
+    <string name="ui_parental_enable">Activer le code parental</string>
+    <string name="ui_settings_provider_packages">Paquets du fournisseur</string>
+    <string name="ui_settings_provider_packages_desc">Les nouveaux paquets du fournisseur apparaissent en dernier et restent visibles.</string>
+    <string name="ui_settings_overscan">Ajuster l\'écran</string>
+    <string name="ui_settings_overscan_desc">Marges de sécurité pour les téléviseurs qui rognent les bords.</string>
+    <string name="ui_settings_remote_guide">Guide de la télécommande</string>
+    <string name="ui_settings_selftest">Autotest</string>
+    <string name="ui_settings_reset_lists">Réinitialiser les listes</string>
+    <string name="ui_settings_reset_confirm">Revenir à la disposition d\'origine des listes ? Toutes les modifications (masquage, ordre, verrouillage) seront annulées.</string>
+    <string name="ui_settings_reset_done">Listes réinitialisées.</string>
+    <string name="ui_settings_check_update">Vérifier les mises à jour</string>
+    <string name="ui_settings_storage">Stockage</string>
+    <string name="ui_settings_backup">Sauvegarder la base maintenant</string>
+    <string name="ui_settings_error_reporting">Envoyer les rapports d\'erreurs</string>
+    <string name="ui_settings_error_reporting_desc">Activé par défaut. Seules les erreurs sont envoyées — aucune donnée de visionnage.</string>
+    <string name="ui_settings_report_problem">Signaler un problème</string>
+    <string name="ui_settings_report_desc">Décrivez le souci rencontré. Le rapport joint automatiquement les journaux techniques — aucune donnée personnelle.</string>
+    <string name="ui_settings_report_hint">Ex. : la vidéo se fige après 10 minutes sur…</string>
+    <string name="ui_settings_report_sent">Rapport envoyé — merci !</string>
+    <string name="ui_settings_version">Version %1$s</string>
+    <string name="ui_settings_about">Gratuit pour toujours · Sans publicité · Aucun compte, aucun suivi.</string>
+    <string name="ui_no_list_yet">Aucune liste pour le moment</string>
+
+    <!-- Self-test (7 tests, no EPG) -->
+    <string name="ui_selftest_title">Autotest</string>
+    <string name="ui_selftest_run">Lancer le test</string>
+    <string name="ui_selftest_running">Test en cours…</string>
+    <string name="ui_selftest_summary">%1$d / 7</string>
+    <string name="ui_test_engine">Moteur de lecture</string>
+    <string name="ui_test_dns">Résolution DNS</string>
+    <string name="ui_test_stream">Connexion au flux</string>
+    <string name="ui_test_audio">Piste audio</string>
+    <string name="ui_test_subs">Sous-titres</string>
+    <string name="ui_test_remote">Télécommande &amp; focus</string>
+    <string name="ui_test_storage">Stockage local</string>
+    <string name="ui_test_not_run">Non testé</string>
+    <string name="ui_test_running">En cours…</string>
+    <string name="ui_test_pass">Réussi</string>
+    <string name="ui_test_fail">Échoué</string>
+    <string name="ui_test_skip">Ignoré</string>
+
+    <!-- Manage sheet (§41 — 50% width) -->
+    <string name="ui_manage_package">Gérer le paquet</string>
+    <string name="ui_manage_channel">Gérer la chaîne</string>
+    <string name="ui_manage_vod_package">Gérer le paquet VOD</string>
+    <string name="ui_manage_hide">Masquer</string>
+    <string name="ui_manage_reorder">Réorganiser</string>
+    <string name="ui_manage_lock">Verrouiller</string>
+    <string name="ui_manage_unlock">Déverrouiller</string>
+    <string name="ui_manage_show_hidden">Afficher les masqués</string>
+    <string name="ui_manage_add_package">Ajouter un paquet</string>
+    <string name="ui_manage_delete_package">Supprimer le paquet</string>
+    <string name="ui_manage_move">Déplacer vers un autre paquet</string>
+    <string name="ui_manage_select_all">Tout sélectionner</string>
+    <string name="ui_manage_up">Monter</string>
+    <string name="ui_manage_down">Descendre</string>
+    <string name="ui_manage_new_package_name">Nom du nouveau paquet</string>
+    <string name="ui_manage_no_code">Aucun code parental défini — définissez-le dans Setting.</string>
+    <string name="ui_manage_locked">Paquet verrouillé — entrez le code parental.</string>
+    <string name="ui_manage_unlocked">Paquet déverrouillé</string>
+    <string name="ui_manage_delete_user_only">Seuls les paquets créés par vous peuvent être supprimés.</string>
+
+    <!-- Player -->
+    <string name="ui_player_speed">Vitesse</string>
+    <string name="ui_player_quality">Qualité</string>
+    <string name="ui_player_quality_best">Qualité maximale — la meilleure version disponible du flux.</string>
+    <string name="ui_player_prev_channel">Chaîne précédente</string>
+    <string name="ui_player_quit">Quitter</string>
+    <string name="ui_player_lock">Verrouiller</string>
+    <string name="ui_player_locked">Écran verrouillé — maintien OK 2 s pour déverrouiller</string>
+    <string name="ui_player_unlocked">Écran déverrouillé</string>
+    <string name="ui_player_impossible">Lecture impossible</string>
+    <string name="ui_remote_disconnected">Télécommande déconnectée</string>
+    <string name="ui_subs_on">Sous-titres activés</string>
+    <string name="ui_subs_off">Sous-titres désactivés</string>
+    <string name="ui_volume">Volume %1$d %%</string>
+    <string name="ui_muted">Son coupé</string>
+
+    <!-- PIN -->
+    <string name="ui_pin_title">Code parental</string>
+    <string name="ui_pin_enter">Entrez le code à 4 chiffres</string>
+    <string name="ui_pin_wrong">Code incorrect</string>
+    <string name="ui_pin_set">Code parental enregistré</string>
+
+    <!-- Info sheet (no programme data) -->
+    <string name="ui_info_title">Informations</string>
+    <string name="ui_info_source">Source : %1$s</string>
+
+    <!-- Remote guide -->
+    <string name="ui_guide_title">Guide de la télécommande</string>
+
+    <!-- Context menu (long-press) -->
+    <string name="ui_ctx_play">Lecture</string>
+    <string name="ui_ctx_info">Informations</string>
+    <string name="ui_ctx_favorite">Favori</string>
+    <string name="ui_ctx_mark_seen">Marquer comme vu</string>
+    <string name="ui_ctx_edit">Modifier</string>
+    <string name="ui_ctx_toggle">Activer / Désactiver</string>
+    <string name="ui_ctx_delete">Supprimer</string>
+    <string name="ui_ctx_read">Lire</string>
+    <string name="ui_marked_seen">Marqué comme vu</string>
+</resources>

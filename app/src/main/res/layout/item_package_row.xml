@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Package row — name only (no counters, no badges). Selected = gradient
+     fill + dark text (applied in code). Hidden = dimmed, at the bottom. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="48dp"
+    android:layout_marginTop="4dp"
+    android:layout_marginBottom="4dp"
+    android:background="@drawable/bg_card"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp">
+
+    <TextView
+        android:id="@+id/packageName"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="marquee"
+        android:marqueeRepeatLimit="marquee_forever"
+        android:singleLine="true"
+        android:textColor="#ecf3ff"
+        android:textSize="15sp" />
+
+    <ImageView
+        android:id="@+id/packageLock"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:contentDescription="@string/ui_player_lock"
+        android:src="@drawable/ic_lock"
+        android:tint="#ffc94d"
+        android:visibility="gone" />
+</LinearLayout>

@@ -1,7 +1,7 @@
 package com.zenotv.app.player
 
 /**
- * StabilityCoordinator — the SINGLE arbitration owner for all 134
+ * StabilityCoordinator — the SINGLE arbitration owner for all 218
  * stability techniques (plan §34, user decision 2026-11-29).
  *
  * Every stability action — silent retry, re-prepare, engine switch,
@@ -13,11 +13,20 @@ package com.zenotv.app.player
  * knobs (ABR / buffers inside the running engine); they never
  * re-prepare, switch, or give up on their own.
  *
+ * SINGLE-ENGINE MODE (plan §6, strict rule): when the user forced one
+ * engine in Settings (ExoPlayer / VLC / mpv), there is NO automatic
+ * switch at all — not even to the next engine in the chain. The
+ * controller sets [singleEngineMode] at play() time; while it is on,
+ * any failure that would switch goes straight to GiveUp and the UI
+ * shows «Lecture impossible». The switch budget and the session
+ * blacklist are untouched in that mode because they never run.
+ *
  * PRECEDENCE RULES (explicit — when two mechanisms disagree):
  *  1. A user action (seek / pause / manual engine switch) beats any
  *     automatic action: it cancels a pending automatic action.
- *  2. Give-up beats retry and switch: once both engines have failed
- *     this item, nothing retries again — one honest error.
+ *  2. Give-up beats retry and switch: once all three engines have
+ *     failed this item (or the single forced engine has failed),
+ *     nothing retries again — one honest error.
  *  3. One recovery action in flight at a time. The same failure
  *     reaches the controller twice (engine event AND engine state);
  *     the second copy is coalesced into the in-flight action, never
@@ -156,7 +165,8 @@ class StabilityCoordinator {
             val atLiveEdge: Boolean
         ) : Action()
 
-        /** Layer 3: switch to [next] once per item. */
+        /** Layer 3: switch to [next] — up to twice per item
+         *  (EXO -> VLC -> MPV). Never in single-engine mode. */
         data class SwitchEngine(
             override val token: Long,
             val next: EngineId,
@@ -166,7 +176,7 @@ class StabilityCoordinator {
         /** Offline: wait for the network; retry fires on return. */
         data class DeferUntilNetwork(override val token: Long) : Action()
 
-        /** Terminal: both engines failed — one honest error. */
+        /** Terminal: all three engines failed — one honest error. */
         data class GiveUp(override val token: Long, val message: String) : Action()
 
         /** Nothing to do (coalesced, deferred duplicate, user won). */
@@ -189,7 +199,18 @@ class StabilityCoordinator {
 
     private var silentRetries = 0
     private var switchedOnce = false
+    private var switchedTwice = false
     private val failedPairs = mutableSetOf<Pair<String, EngineId>>()
+
+    /** True while the user forced a single engine (plan §6): no
+     *  automatic switch is ever returned. Set by the controller at
+     *  play() time, cleared at stop(). */
+    var singleEngineMode: Boolean = false
+        private set
+
+    fun setSingleEngineMode(single: Boolean) {
+        singleEngineMode = single
+    }
 
     /** The action decided but not yet resolved by the controller. */
     private var inFlight: Action? = null
@@ -205,6 +226,7 @@ class StabilityCoordinator {
         currentEngine = firstEngine
         silentRetries = 0
         switchedOnce = false
+        switchedTwice = false
         failedPairs.clear()
         inFlight = null
         deferredRetryPending = false
@@ -238,8 +260,10 @@ class StabilityCoordinator {
                 inFlight = null
                 deferredRetryPending = false
                 if (signal is Signal.UserSwitchEngine) {
-                    // A manual switch resets the once-per-item budget.
+                    // A manual switch resets the automatic budget
+                    // (both switches — the chain starts over).
                     switchedOnce = false
+                    switchedTwice = false
                 }
                 Action.None()
             }
@@ -327,10 +351,15 @@ class StabilityCoordinator {
     }
 
     private fun switchOrGiveUp(itemId: String, message: String): Action {
+        // Strict single-engine rule (plan §6): the forced engine is
+        // the only one. Any switch here would violate it.
+        if (singleEngineMode) {
+            return newAction(Action.GiveUp(0L, message))
+        }
         val pair = itemId to currentEngine
-        if (!switchedOnce && pair !in failedPairs) {
+        if (pair !in failedPairs && (!switchedOnce || !switchedTwice)) {
             failedPairs += pair
-            switchedOnce = true
+            if (!switchedOnce) switchedOnce = true else switchedTwice = true
             val next = EngineRouter.nextEngine(currentEngine)
             if (next != null) {
                 currentEngine = next

@@ -37,8 +37,14 @@ class GestureHandler(
     private var dragMode: Int = 0 // 0 none, 1 brightness, 2 volume, 3 seek
     private var lastY = 0f
     private var lastX = 0f
+    private var downX = 0f
+    private var downY = 0f
     private var seekStart = 0L
     private var seekPreview = 0L
+
+    /** Drag-start threshold in px (10 dp, BUILD_SPEC rule 26). */
+    private val thresholdPx: Float
+        get() = DRAG_THRESHOLD_DP * view.resources.displayMetrics.density
 
     private val detector = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -74,15 +80,23 @@ class GestureHandler(
                 MotionEvent.ACTION_DOWN -> {
                     lastX = event.x
                     lastY = event.y
+                    downX = event.x
+                    downY = event.y
                     dragMode = 0
                     seekStart = callbacks.currentPositionMs()
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (callbacks.isLocked()) return@setOnTouchListener true
-                    val dx = event.x - lastX
                     val dy = event.y - lastY
                     if (dragMode == 0) {
-                        dragMode = if (abs(dx) > abs(dy)) 3
+                        // Rule 26: no mode is chosen until the finger
+                        // moved 10 dp — small jitters do nothing.
+                        val totalDx = event.x - downX
+                        val totalDy = event.y - downY
+                        if (maxOf(abs(totalDx), abs(totalDy)) < thresholdPx) {
+                            return@setOnTouchListener true
+                        }
+                        dragMode = if (abs(totalDx) > abs(totalDy)) 3
                         else if (event.x < view.width / 2f) 1 else 2
                     }
                     when (dragMode) {
@@ -97,8 +111,13 @@ class GestureHandler(
                         3 -> {
                             val duration = callbacks.durationMs()
                             if (duration > 0) {
-                                val delta = (dx / view.width.toFloat() * duration.toFloat() * 0.5).toLong()
-                                seekPreview = (seekStart + delta).coerceIn(0, duration)
+                                // Horizontal drag: ±10 s per 10 dp of
+                                // travel from the gesture start.
+                                val deltaMs = horizontalSeekMs(
+                                    event.x - downX,
+                                    view.resources.displayMetrics.density
+                                )
+                                seekPreview = (seekStart + deltaMs).coerceIn(0, duration)
                                 callbacks.onSeekPreview(seekPreview)
                                 lastX = event.x
                             }
@@ -115,6 +134,20 @@ class GestureHandler(
     }
 
     companion object {
+        /** Drag-start threshold (BUILD_SPEC rule 26): 10 dp. */
+        const val DRAG_THRESHOLD_DP = 10f
+
+        /**
+         * Horizontal-drag seek (rule 26): every full 10 dp of travel
+         * is ±10 s (truncated toward zero — under one step is no
+         * seek). Pure function, unit-tested by the self-test.
+         */
+        fun horizontalSeekMs(dxPx: Float, density: Float): Long {
+            if (density <= 0f) return 0L
+            val steps = (dxPx / (DRAG_THRESHOLD_DP * density)).toLong()
+            return steps * 10_000L
+        }
+
         /** Apply a brightness delta to the window (0.01..1). */
         fun applyBrightness(
             window: android.view.Window, current: Float, delta: Float

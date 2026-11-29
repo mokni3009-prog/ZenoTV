@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Splash screen (plan §1 + user decision 2026-11-29 13:12):
-     1.5 seconds, then the library. Tap skips immediately. -->
+<!-- Splash — UI_SPEC §3.1: 1.5 s, official clean logo (zeno_tv_logo),
+     "Zeno TV" with cyan glow, the three promises in French in rounded
+     chips (no ✦ symbol), loading bar (min 300px / 50%, 5px, gradient
+     thumb sliding 1.5 s). Any tap / key skips. Shown on every reopen. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/splashRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_gradient_navy">
+    android:background="#020f2f">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -19,7 +21,7 @@
             android:layout_width="160dp"
             android:layout_height="160dp"
             android:contentDescription="@string/app_name"
-            android:src="@mipmap/ic_launcher" />
+            android:src="@drawable/zeno_tv_logo" />
 
         <TextView
             android:id="@+id/splashName"
@@ -27,7 +29,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:text="@string/app_name"
-            android:textColor="@color/text_primary"
+            android:textColor="#ecf3ff"
             android:textSize="32sp"
             android:textStyle="bold" />
 
@@ -36,39 +38,55 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="32dp"
             android:gravity="center_horizontal"
-            android:orientation="vertical">
+            android:orientation="horizontal">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:background="@drawable/bg_chip"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
                 android:text="@string/promise_free"
-                android:textColor="@color/gold"
-                android:textSize="16sp" />
+                android:textColor="#ecf3ff"
+                android:textSize="14sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
                 android:text="@string/promise_no_ads"
-                android:textColor="@color/cyan"
-                android:textSize="16sp" />
+                android:textColor="#ecf3ff"
+                android:textSize="14sp" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
                 android:text="@string/promise_privacy"
-                android:textColor="@color/text_secondary"
-                android:textSize="16sp" />
+                android:textColor="#ecf3ff"
+                android:textSize="14sp" />
         </LinearLayout>
 
         <ProgressBar
             android:id="@+id/splashProgress"
             style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="160dp"
-            android:layout_height="4dp"
+            android:layout_width="300dp"
+            android:layout_height="5dp"
             android:layout_marginTop="48dp"
-            android:indeterminate="true"
-            android:progressTint="@color/gold" />
+            android:max="100"
+            android:progress="0"
+            android:progressTint="#ffc94d" />
     </LinearLayout>
 </FrameLayout>

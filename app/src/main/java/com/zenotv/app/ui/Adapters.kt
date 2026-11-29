@@ -1,0 +1,403 @@
+package com.zenotv.app.ui
+
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.ImageButton
+import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.zenotv.app.R
+import com.zenotv.app.data.LibraryItemEntity
+import com.zenotv.app.data.PlaylistSourceEntity
+
+/**
+ * Row adapters — rows show the NAME only (UI_SPEC §2): no quality
+ * badges, no counters, no "EN LECTURE", no "Masqué" tag. Long names
+ * marquee on the selected / active row only (rule 28). Touch target
+ * ≥ 48dp, 8dp gaps (rule 24).
+ */
+class PackageAdapter(
+    private var names: List<String>,
+    private var selected: String?,
+    private val hidden: Set<String> = emptySet(),
+    private val locked: Set<String> = emptySet(),
+    private val onClick: (String) -> Unit,
+    private val onLongPress: ((String) -> Unit)? = null
+) : RecyclerView.Adapter<PackageAdapter.Holder>() {
+
+    fun submit(list: List<String>, selectedName: String?) {
+        names = list
+        selected = selectedName
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_package_row, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(names[position])
+    override fun getItemCount(): Int = names.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val name: TextView = view.findViewById(R.id.packageName)
+        private val lock: View = view.findViewById(R.id.packageLock)
+
+        fun bind(packageName: String) {
+            name.text = packageName
+            val isSelected = packageName == selected
+            name.isSelected = isSelected
+            if (isSelected) {
+                UiTheme.applyActiveBackground(itemView, itemView.context)
+                name.setTextColor(UiTheme.darkTextInt)
+            } else {
+                itemView.background = itemView.context
+                    .getDrawable(R.drawable.bg_card)
+                name.setTextColor(UiTheme.textInt)
+            }
+            itemView.alpha = if (packageName in hidden) 0.45f else 1f
+            lock.visibility = if (packageName in locked) View.VISIBLE else View.GONE
+            itemView.setOnClickListener { onClick(packageName) }
+            itemView.setOnLongClickListener {
+                onLongPress?.invoke(packageName)
+                onLongPress != null
+            }
+        }
+    }
+}
+
+class ChannelRowAdapter(
+    private var items: List<LibraryItemEntity>,
+    private var selectedId: String?,
+    private val hiddenIds: Set<String> = emptySet(),
+    private val onClick: (LibraryItemEntity) -> Unit,
+    private val onStar: (LibraryItemEntity) -> Unit,
+    private val onLongPress: ((LibraryItemEntity) -> Unit)? = null
+) : RecyclerView.Adapter<ChannelRowAdapter.Holder>() {
+
+    fun submit(list: List<LibraryItemEntity>, selected: String?) {
+        items = list
+        selectedId = selected
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_channel_row, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
+    override fun getItemCount(): Int = items.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val name: TextView = view.findViewById(R.id.channelName)
+        private val star: ImageButton = view.findViewById(R.id.channelStar)
+
+        fun bind(item: LibraryItemEntity) {
+            name.text = item.title
+            val isSelected = item.id == selectedId
+            name.isSelected = isSelected
+            if (isSelected) {
+                UiTheme.applyActiveBackground(itemView, itemView.context)
+                name.setTextColor(UiTheme.darkTextInt)
+            } else {
+                itemView.background = itemView.context.getDrawable(R.drawable.bg_card)
+                name.setTextColor(UiTheme.textInt)
+            }
+            itemView.alpha = if (item.id in hiddenIds) 0.45f else 1f
+            star.setColorFilter(
+                if (item.favorite) UiTheme.goldInt else UiTheme.muted2Int
+            )
+            // The star is excluded from long-press (rule 6.1).
+            star.setOnClickListener { onStar(item) }
+            itemView.setOnClickListener { onClick(item) }
+            itemView.setOnLongClickListener {
+                onLongPress?.invoke(item)
+                onLongPress != null
+            }
+        }
+    }
+}
+
+class PosterAdapter(
+    private var items: List<LibraryItemEntity>,
+    private var selectedId: String?,
+    private val onClick: (LibraryItemEntity) -> Unit,
+    private val onLongPress: ((LibraryItemEntity) -> Unit)? = null
+) : RecyclerView.Adapter<PosterAdapter.Holder>() {
+
+    fun submit(list: List<LibraryItemEntity>, selected: String?) {
+        items = list
+        selectedId = selected
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_poster, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
+    override fun getItemCount(): Int = items.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val frame: View = view.findViewById(R.id.posterFrame)
+        private val initials: TextView = view.findViewById(R.id.posterInitials)
+        private val badge: TextView = view.findViewById(R.id.posterBadge)
+        private val progress: View = view.findViewById(R.id.posterProgress)
+        private val title: TextView = view.findViewById(R.id.posterTitle)
+        private val meta: TextView = view.findViewById(R.id.posterMeta)
+
+        fun bind(item: LibraryItemEntity) {
+            title.text = item.title
+            // Poster placeholder (prototype): gradient + big serif initials.
+            initials.text = item.title.split(" ").filter { it.isNotBlank() }
+                .take(2).joinToString("") { it.first().uppercaseChar().toString() }
+            meta.text = listOfNotNull(
+                item.year?.toString(),
+                item.category
+            ).joinToString(" · ")
+            // No rating data comes with M3U sources (no rating field in
+            // the imported entities), so the badge stays hidden rather
+            // than showing an invented score.
+            badge.visibility = View.GONE
+            if (item.resumePositionMs > 0 && item.durationMs > 0) {
+                progress.visibility = View.VISIBLE
+                (progress as? android.widget.ProgressBar)?.progress =
+                    ((item.resumePositionMs * 100) / item.durationMs).toInt()
+            } else {
+                progress.visibility = View.GONE
+            }
+            if (item.id == selectedId) {
+                frame.background = UiTheme.gradientDrawable(14f, itemView.context)
+                itemView.scaleX = 1.015f
+                itemView.scaleY = 1.015f
+            } else {
+                frame.background = itemView.context.getDrawable(R.drawable.bg_poster)
+                itemView.scaleX = 1f
+                itemView.scaleY = 1f
+            }
+            itemView.setOnClickListener { onClick(item) }
+            itemView.setOnLongClickListener {
+                onLongPress?.invoke(item)
+                onLongPress != null
+            }
+        }
+    }
+}
+
+class EpisodeAdapter(
+    private var items: List<LibraryItemEntity>,
+    private val onClick: (LibraryItemEntity, Int) -> Unit
+) : RecyclerView.Adapter<EpisodeAdapter.Holder>() {
+
+    fun submit(list: List<LibraryItemEntity>) {
+        items = list
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_episode, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position], position)
+    override fun getItemCount(): Int = items.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val number: TextView = view.findViewById(R.id.episodeNumber)
+        private val title: TextView = view.findViewById(R.id.episodeTitle)
+        private val duration: TextView = view.findViewById(R.id.episodeDuration)
+
+        fun bind(item: LibraryItemEntity, position: Int) {
+            val epNum = item.episode ?: (position + 1)
+            number.text = itemView.context.getString(R.string.ui_episode, epNum)
+            title.text = item.title
+            title.isSelected = false
+            duration.text = if (item.durationMs > 0) {
+                val s = item.durationMs / 1000
+                "%02d:%02d".format(s / 60, s % 60)
+            } else ""
+            itemView.setOnClickListener { onClick(item, position) }
+        }
+    }
+}
+
+class ProfileAdapter(
+    private var sources: List<PlaylistSourceEntity>,
+    private val packageCounts: Map<String, Int> = emptyMap(),
+    private val onToggle: (PlaylistSourceEntity, Boolean) -> Unit,
+    private val onEdit: (PlaylistSourceEntity) -> Unit,
+    private val onDelete: (PlaylistSourceEntity) -> Unit,
+    private val onLongPress: ((PlaylistSourceEntity) -> Unit)? = null
+) : RecyclerView.Adapter<ProfileAdapter.Holder>() {
+
+    fun submit(list: List<PlaylistSourceEntity>) {
+        sources = list
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_profile_card, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(sources[position])
+    override fun getItemCount(): Int = sources.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val name: TextView = view.findViewById(R.id.profileName)
+        private val state: TextView = view.findViewById(R.id.profileState)
+        private val switch: android.widget.Switch = view.findViewById(R.id.profileSwitch)
+        private val type: TextView = view.findViewById(R.id.profileType)
+        private val counts: TextView = view.findViewById(R.id.profileCounts)
+
+        fun bind(source: PlaylistSourceEntity) {
+            name.text = source.name
+            val ctx = itemView.context
+            type.text = when (source.kind) {
+                "M3U8_URL" -> ctx.getString(R.string.ui_profile_type_m3u8)
+                "M3U_FILE" -> ctx.getString(R.string.ui_profile_type_file)
+                else -> ctx.getString(R.string.ui_profile_type_m3u)
+            }
+            counts.text = ctx.getString(
+                R.string.ui_profile_counts,
+                packageCounts[source.id] ?: 0, source.channelCount, source.filmCount, source.seriesCount
+            )
+            state.text = ctx.getString(
+                if (source.enabled) R.string.ui_active else R.string.ui_inactive
+            )
+            switch.isChecked = source.enabled
+            // Disabled card stays, dimmed, re-enableable (UI_SPEC §3.11).
+            itemView.alpha = if (source.enabled) 1f else 0.5f
+            switch.setOnCheckedChangeListener { _, checked -> onToggle(source, checked) }
+            view.findViewById<View>(R.id.btnEditProfile).setOnClickListener { onEdit(source) }
+            view.findViewById<View>(R.id.btnDeleteProfile).setOnClickListener { onDelete(source) }
+            itemView.setOnLongClickListener {
+                onLongPress?.invoke(source)
+                onLongPress != null
+            }
+        }
+    }
+}
+
+enum class TestStatus { NOT_RUN, RUNNING, PASS, FAIL, SKIP }
+
+data class SelfTestRow(val name: String, var detail: String, var status: TestStatus)
+
+class SelfTestAdapter(
+    private var rows: List<SelfTestRow>
+) : RecyclerView.Adapter<SelfTestAdapter.Holder>() {
+
+    fun submit(list: List<SelfTestRow>) {
+        rows = list
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_self_test_row, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(rows[position])
+    override fun getItemCount(): Int = rows.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val name: TextView = view.findViewById(R.id.testName)
+        private val detail: TextView = view.findViewById(R.id.testDetail)
+        private val status: TextView = view.findViewById(R.id.testStatus)
+
+        fun bind(row: SelfTestRow) {
+            val ctx = itemView.context
+            name.text = row.name
+            detail.text = row.detail
+            val (label, color) = when (row.status) {
+                TestStatus.NOT_RUN -> ctx.getString(R.string.ui_test_not_run) to UiTheme.mutedInt
+                TestStatus.RUNNING -> ctx.getString(R.string.ui_test_running) to UiTheme.goldInt
+                TestStatus.PASS -> ctx.getString(R.string.ui_test_pass) to UiTheme.cyanInt
+                TestStatus.FAIL -> ctx.getString(R.string.ui_test_fail) to UiTheme.dangerInt
+                TestStatus.SKIP -> ctx.getString(R.string.ui_test_skip) to UiTheme.mutedInt
+            }
+            status.text = label
+            status.setTextColor(color)
+        }
+    }
+}
+
+/** Simple text row adapter (methods list, manage lists). */
+class TextRowAdapter(
+    private var items: List<String>,
+    private var selected: String? = null,
+    private val onClick: (String) -> Unit
+) : RecyclerView.Adapter<TextRowAdapter.Holder>() {
+
+    fun submit(list: List<String>, selectedItem: String? = null) {
+        items = list
+        selected = selectedItem
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_package_row, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
+    override fun getItemCount(): Int = items.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val name: TextView = view.findViewById(R.id.packageName)
+        fun bind(text: String) {
+            name.text = text
+            name.isSelected = text == selected
+            if (text == selected) {
+                UiTheme.applyActiveBackground(itemView, itemView.context)
+                name.setTextColor(UiTheme.darkTextInt)
+            } else {
+                itemView.background = itemView.context.getDrawable(R.drawable.bg_card)
+                name.setTextColor(UiTheme.textInt)
+            }
+            itemView.setOnClickListener { onClick(text) }
+        }
+    }
+}
+
+/** Checkbox row used by the manage sheet (multi-select). */
+class CheckRowAdapter(
+    private val items: List<String>,
+    private val checked: MutableSet<String>,
+    private val onToggle: (String, Boolean) -> Unit
+) : RecyclerView.Adapter<CheckRowAdapter.Holder>() {
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val box = CheckBox(parent.context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                UiTheme.dp(parent.context, 48)
+            )
+            setTextColor(UiTheme.textInt)
+            textSize = 15f
+        }
+        return Holder(box)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
+    override fun getItemCount(): Int = items.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        fun bind(text: String) {
+            val box = itemView as CheckBox
+            box.text = text
+            box.isChecked = text in checked
+            box.setOnCheckedChangeListener { _, isChecked -> onToggle(text, isChecked) }
+        }
+    }
+}

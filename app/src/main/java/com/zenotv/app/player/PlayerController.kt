@@ -31,8 +31,17 @@ import kotlinx.coroutines.launch
  * Switching (plan §7): snapshot -> stop notification to "switching" ->
  * Stop + full Release of the old engine -> confirmed release -> init
  * the new engine with the same snapshot -> resume (VOD from the same
- * second, live from the live edge). At most one switch per item; after
- * that, an honest error message.
+ * second, live from the live edge). At most two switches per item
+ * (EXO -> VLC -> MPV); after that, an honest error message.
+ * In single-engine mode (Settings forced one engine) there is NO
+ * switch at all: the failure shows «Lecture impossible».
+ *
+ * Zapping (plan §36): the UI hands the controller the current
+ * channel list via [setChannelList]; [zapToNext]/[zapToPrevious]/
+ * [playPreviousChannel] and the digit buffer ([pressDigit]) then work
+ * without the UI knowing which engine runs.
+ * The controller also warms up (preloads) the neighbouring channels
+ * so zapping starts fast.
  */
 class PlayerController(private val context: Context) {
 
@@ -43,6 +52,8 @@ class PlayerController(private val context: Context) {
         object Ended : UiEvent()
         data class EngineChanged(val engine: EngineId) : UiEvent()
         data class SkipNotice(val text: String) : UiEvent()
+        /** Zapping changed the channel (UI updates title/selection). */
+        data class ChannelChanged(val source: PlaySource) : UiEvent()
     }
 
     data class UiState(
@@ -100,6 +111,21 @@ class PlayerController(private val context: Context) {
     private var stateJob: kotlinx.coroutines.Job? = null
     private var networkJob: kotlinx.coroutines.Job? = null
 
+    /** Zapping state: the channel list the UI is browsing, the index
+     *  of the channel playing, and the previous channel (CH PREV). */
+    private var channelList: List<PlaySource> = emptyList()
+    private var channelIndex: Int = -1
+    private var previousChannel: PlaySource? = null
+    private var digitBuffer: String = ""
+    private var digitJob: kotlinx.coroutines.Job? = null
+
+    /** Exact message of a single-engine failure (plan §6, strict
+     *  rule). Kept as a literal here on purpose: the string resource
+     *  lives with the UI owner — move it to strings.xml there. */
+    companion object {
+        const val SINGLE_ENGINE_FAILURE = "Lecture impossible"
+    }
+
     init {
         // Network class changes feed the coordinator: OFFLINE defers
         // retries (rule 5), and the return of the network fires a
@@ -130,8 +156,13 @@ class PlayerController(private val context: Context) {
         val mode = when (Prefs.defaultEngine) {
             "vlc" -> EngineRouter.Mode.VLC_ONLY
             "exo" -> EngineRouter.Mode.EXO_ONLY
+            "mpv" -> EngineRouter.Mode.MPV_ONLY
             else -> EngineRouter.Mode.AUTO
         }
+        // Single-engine mode: the coordinator must never return a
+        // switch (plan §6, strict rule). The choice applies from
+        // the next playback — never mid-playback.
+        coordinator.setSingleEngineMode(mode != EngineRouter.Mode.AUTO)
         val first = stability.stickyEngine
             ?: EngineRouter.firstEngine(source, mode, EngineId.EXO)
         currentSource = source
@@ -155,6 +186,9 @@ class PlayerController(private val context: Context) {
         ensureMediaSession()
         requestAudioFocus()
         acquireWakeLock()
+        // Warm up the neighbouring channels (fast zapping, tech. 15):
+        // DNS + TCP/TLS warm-up for N+1 / N-1, fire-and-forget.
+        preloadNeighbours()
         stability.startWatchdog(
             isPlaying = { engine?.isPlaying() == true },
             positionMs = { engine?.currentPositionMs() ?: 0L }
@@ -165,6 +199,7 @@ class PlayerController(private val context: Context) {
         return when (id) {
             EngineId.EXO -> ExoEngine(context)
             EngineId.VLC -> VlcEngine(context)
+            EngineId.MPV -> MpvEngine(context)
         }
     }
 
@@ -174,6 +209,9 @@ class PlayerController(private val context: Context) {
         val eng = createEngine(id)
         engine = eng
         eng.setQualityPolicy(QualityPolicy())
+        // Same buffer profile for every engine (§16, tech. 9-10),
+        // translated inside each engine.
+        eng.setBufferProfile(stability.bufferProfile())
         eng.attachSurface(surfaceView)
         eng.setSpeed(snapshot.speed)
         eng.setVolume(snapshot.volume)
@@ -374,9 +412,15 @@ class PlayerController(private val context: Context) {
             is StabilityCoordinator.Action.GiveUp -> {
                 coordinator.resolveAction(action.token)
                 stop()
-                _events.tryEmit(
-                    UiEvent.Error(context.getString(com.zenotv.app.R.string.error_play))
-                )
+                // Single-engine mode: the exact message is
+                // «Lecture impossible» (plan §6) — no switch was
+                // ever attempted. Auto mode: the generic honest error.
+                val text = if (coordinator.singleEngineMode) {
+                    SINGLE_ENGINE_FAILURE
+                } else {
+                    context.getString(com.zenotv.app.R.string.error_play)
+                }
+                _events.tryEmit(UiEvent.Error(text))
             }
             is StabilityCoordinator.Action.None -> {
                 // Coalesced duplicate, user won, or nothing to do.
@@ -430,10 +474,12 @@ class PlayerController(private val context: Context) {
     }
 
     fun setSpeed(speed: Float) {
-        Prefs.playbackSpeed = speed
-        snapshot = snapshot.copy(speed = speed)
-        engine?.setSpeed(speed)
-        _uiState.value = _uiState.value.copy(speed = speed)
+        // Contract range 0.25x–4x, pitch-corrected in every engine.
+        val clamped = speed.coerceIn(0.25f, 4f)
+        Prefs.playbackSpeed = clamped
+        snapshot = snapshot.copy(speed = clamped)
+        engine?.setSpeed(clamped)
+        _uiState.value = _uiState.value.copy(speed = clamped)
     }
 
     /**
@@ -490,10 +536,105 @@ class PlayerController(private val context: Context) {
             UiEvent.Toast(
                 context.getString(
                     com.zenotv.app.R.string.engine_switched,
-                    if (id == EngineId.EXO) "ExoPlayer" else "VLC"
+                    when (id) {
+                        EngineId.EXO -> "ExoPlayer"
+                        EngineId.VLC -> "VLC"
+                        EngineId.MPV -> "mpv"
+                    }
                 )
             )
         )
+    }
+
+    // ------------------------------------------------------------------
+    // Zapping — channel list, previous channel, digits 0-9 (plan §36)
+    // ------------------------------------------------------------------
+
+    /**
+     * The UI hands over the channel list it is browsing (visible
+     * channels only — hidden channels never appear here, so zapping
+     * skips them by construction). The index of [source] is
+     * remembered so N+1 / N-1 work from the channel playing.
+     * Call again whenever the list changes (filter, reload).
+     */
+    fun setChannelList(channels: List<PlaySource>, current: PlaySource? = null) {
+        channelList = channels
+        channelIndex = current?.let { c ->
+            channels.indexOfFirst { it.id == c.id }
+        } ?: -1
+    }
+
+    /** Play [source] as a zap: remembers the previous channel first. */
+    private fun zapTo(source: PlaySource) {
+        val current = currentSource
+        if (current != null && current.id != source.id) {
+            previousChannel = current
+        }
+        channelIndex = channelList.indexOfFirst { it.id == source.id }
+        play(source)
+        _events.tryEmit(UiEvent.ChannelChanged(source))
+    }
+
+    /** Next channel in the list (wraps around). */
+    fun zapToNext() {
+        if (channelList.isEmpty()) return
+        val next = channelList[(channelIndex + 1).mod(channelList.size)]
+        zapTo(next)
+    }
+
+    /** Previous channel in the list (wraps around). */
+    fun zapToPrevious() {
+        if (channelList.isEmpty()) return
+        val prev = channelList[(channelIndex - 1).mod(channelList.size)]
+        zapTo(prev)
+    }
+
+    /** Back to the channel playing before the current one (CH PREV).
+     *  Does nothing when there is no previous channel yet. */
+    fun playPreviousChannel() {
+        val prev = previousChannel ?: return
+        val current = currentSource
+        previousChannel = current
+        channelIndex = channelList.indexOfFirst { it.id == prev.id }
+        play(prev)
+        _events.tryEmit(UiEvent.ChannelChanged(prev))
+    }
+
+    /** Zap to a channel by its number (0-9 digit keys on the remote).
+     *  Digits accumulate for 1.5 s ("1" then "2" = channel 12), then
+     *  the buffered number is committed. No match = nothing happens
+     *  (no error toast — a wrong digit is not a playback failure). */
+    fun pressDigit(digit: Int) {
+        if (digit !in 0..9) return
+        digitBuffer += digit.toString()
+        digitJob?.cancel()
+        digitJob = scope.launch {
+            delay(1500)
+            val number = digitBuffer.toIntOrNull()
+            digitBuffer = ""
+            if (number == null) return@launch
+            val target = channelList.firstOrNull { channel ->
+                channelNumberOf(channel) == number
+            } ?: return@launch
+            zapTo(target)
+        }
+    }
+
+    /** The channel number used by [pressDigit]: the number carried
+     *  by the source, else the digits in its id, else list position. */
+    private fun channelNumberOf(channel: PlaySource): Int {
+        channel.channelNumber?.let { return it }
+        val digits = channel.id.filter { it.isDigit() }
+        return digits.toIntOrNull() ?: (channelList.indexOf(channel) + 1)
+    }
+
+    /** Warm-up for fast zapping: preloads the next/previous channel
+     *  (DNS + TCP/TLS warm-up + throughput sample, tech. 15). */
+    private fun preloadNeighbours() {
+        if (channelList.isEmpty() || channelIndex < 0) return
+        val next = channelList.getOrNull((channelIndex + 1).mod(channelList.size))
+        val prev = channelList.getOrNull((channelIndex - 1).mod(channelList.size))
+        stability.preload(listOfNotNull(next?.uri, prev?.uri))
     }
 
     fun stop() {

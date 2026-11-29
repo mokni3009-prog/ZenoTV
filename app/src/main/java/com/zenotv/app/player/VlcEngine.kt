@@ -46,6 +46,12 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     private var mediaPlayer: MediaPlayer? = null
     private var surfaceView: SurfaceView? = null
     private var policy = QualityPolicy()
+    /** Buffer profile from the shared layer (§16, tech. 9-10): the
+     *  same profile ExoPlayer (LoadControl) and mpv (--cache-secs)
+     *  translate. caching values below are derived from it. */
+    private var bufferProfile = StabilityManager.PROFILES.getValue(
+        StabilityManager.NetworkClass.FAST
+    )
     private var currentSource: PlaySource? = null
     private var durationMsCache: Long = 0L
     private var lastAudioTracks: List<TrackInfo> = emptyList()
@@ -57,10 +63,15 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
 
     private fun libVlc(): LibVLC {
         libVlc?.let { return it }
+        // Caching translated from the shared buffer profile
+        // (tech. 9-10): minBufferMs / 10, clamped — FAST 1500 ms,
+        // LTE 2000 ms, SLOW 3000 ms. Same profile as Exo/mpv.
+        val caching = (bufferProfile.minBufferMs / 10).coerceIn(300, 5000)
         val options = arrayListOf(
-            "--network-caching=1500",
-            "--live-caching=1500",
+            "--network-caching=$caching",
+            "--live-caching=$caching",
             "--file-caching=1000",
+            "--http-reconnect",
             "--adaptive-logic=predictive",
             "--clock-jitter=0",
             "--no-stats",
@@ -148,7 +159,12 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         val media = Media(vlc, Uri.parse(source.uri))
         media.setHWDecoderEnabled(policy.preferHardwareDecoding, false)
         applyQualityPolicyTo(media)
+        // Deinterlace (tech. 210): live TV channels are often 1080i;
+        // libVLC deinterlaces on the GPU path, off for progressive.
+        media.addOption(":deinterlace=1")
         // External subtitles: libVLC takes them as a slave media option.
+        // ASS/SSA renders natively in libVLC (most formatting kept;
+        // mpv stays the reference for the heaviest ASS files).
         source.subtitleUri?.let { sub ->
             media.addOption(":sub-file=${Uri.parse(sub)}")
         }
@@ -214,8 +230,9 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
 
     override fun setSpeed(speed: Float) {
         // libVLC rate keeps pitch by default (scaletempo).
-        pendingSpeed = speed
-        mediaPlayer?.setRate(speed)
+        // Contract range 0.25x–4x.
+        pendingSpeed = speed.coerceIn(0.25f, 4f)
+        mediaPlayer?.setRate(pendingSpeed)
     }
 
     override fun setVolume(volume: Float) {
@@ -248,6 +265,13 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
 
     override fun setQualityPolicy(policy: QualityPolicy) {
         this.policy = policy
+    }
+
+    override fun setBufferProfile(profile: StabilityManager.BufferProfile) {
+        bufferProfile = profile
+        // libVLC options are set at LibVLC creation: a new profile
+        // applies from the next prepare() (libVlc() is rebuilt after
+        // release). A recovery re-prepare picks it up automatically.
     }
 
     override fun currentPositionMs(): Long = mediaPlayer?.time ?: 0L

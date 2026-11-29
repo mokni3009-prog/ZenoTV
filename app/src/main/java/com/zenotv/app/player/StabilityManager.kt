@@ -5,19 +5,25 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.zenotv.app.DnsConfig
+import com.zenotv.app.VlcUserAgent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 /**
  * Shared stability layer (plan §16, §21-26) — lives ABOVE PlayerController
- * and works identically with either engine. This is where most of the
- * 134 live-stability techniques live in practice:
+ * and works identically with every engine. This is where most of the
+ * 218 live-stability techniques live in practice:
  *
  *  - 3-layer recovery flow: (1) same engine, classified retry /
  *    segment skip / buffer retune / back-to-live-edge; (2) same engine,
@@ -82,7 +88,68 @@ class StabilityManager(private val context: Context) {
     var stickyEngine: EngineId? = null
         private set
 
+    /** Last throughput measured by a preload (technique 2): the shared
+     *  bandwidth estimate VLC/mpv use, since neither exposes a
+     *  precise meter of its own. Null = never measured yet. */
+    @Volatile
+    var lastMeasuredMbps: Double? = null
+        private set
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val preloadJobs = mutableListOf<Job>()
+
+    /** Warm-up client: the app's own HTTP client (VLC User-Agent +
+     *  selected DNS, plan 12-ب/12-ج) — the same identity ExoPlayer
+     *  uses, so the warm-up resolves exactly what playback will. */
+    private val warmupHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(DnsConfig.currentDns)
+            .addInterceptor(VlcUserAgent.userAgentInterceptor())
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
+     * Preload / warm-up for fast zapping (technique 15, PreloadManager
+     * N+1/N-1): fires a small ranged GET (first 256 KiB) at each URL.
+     * HONEST SCOPE: this warms DNS + TCP/TLS and samples throughput —
+     * it does NOT prefill an engine's buffer (each engine owns its own
+     * network stack and cache), and it never pre-loads a second engine.
+     * A slow/failing warm-up is swallowed silently: playback never
+     * depends on it.
+     */
+    fun preload(urls: List<String>) {
+        for (url in urls) {
+            if (!url.startsWith("http")) continue
+            val job = scope.launch(Dispatchers.IO) {
+                try {
+                    val started = System.currentTimeMillis()
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Range", "bytes=0-262143")
+                        .build()
+                    warmupHttp.newCall(req).execute().use { resp ->
+                        val bytes = resp.body?.bytes()?.size ?: 0
+                        val elapsedMs =
+                            (System.currentTimeMillis() - started).coerceAtLeast(1)
+                        if (bytes > 0) {
+                            lastMeasuredMbps =
+                                bytes * 8.0 / elapsedMs / 1000.0
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Warm-up is best-effort by design.
+                }
+            }
+            preloadJobs += job
+        }
+    }
+
+    fun cancelPreloads() {
+        preloadJobs.forEach { it.cancel() }
+        preloadJobs.clear()
+    }
 
     fun start() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -104,6 +171,7 @@ class StabilityManager(private val context: Context) {
     }
 
     fun stop() {
+        cancelPreloads()
         try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             networkCallback?.let { cm.unregisterNetworkCallback(it) }

@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Manage sheet (§41) — side panel, EXACTLY 50% of the screen width
+     (width set in code from the display metrics). Title + subtitle +
+     body (options / checkboxes / reorder arrows) + footer buttons
+     (Monter / Descendre / Annuler / OK — flex, wrap to a second row
+     on narrow screens instead of clipping). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0c1a3a"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:id="@+id/manageTitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/ui_manage_package"
+        android:textColor="#ecf3ff"
+        android:textSize="20sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/manageSubtitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textColor="#3fe3ff"
+        android:textSize="13sp" />
+
+    <LinearLayout
+        android:id="@+id/manageOptions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:orientation="vertical" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="8dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:id="@+id/manageBody"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnManageUp"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_chip"
+            android:text="@string/ui_manage_up"
+            android:textColor="#ecf3ff"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnManageDown"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_chip"
+            android:text="@string/ui_manage_down"
+            android:textColor="#ecf3ff"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnManageCancel"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_chip"
+            android:text="@string/ui_cancel"
+            android:textColor="#ecf3ff" />
+
+        <Button
+            android:id="@+id/btnManageOk"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_button_gold"
+            android:text="@string/ui_ok"
+            android:textColor="#04101f" />
+    </LinearLayout>
+</LinearLayout>

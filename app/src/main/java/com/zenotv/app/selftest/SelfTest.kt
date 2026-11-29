@@ -1,24 +1,35 @@
 package com.zenotv.app.selftest
 
 import com.zenotv.app.DnsConfig
-
+import com.zenotv.app.R
 import com.zenotv.app.VlcUserAgent
-
+import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.os.Build
-import androidx.core.content.ContextCompat
+import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.View
 import com.zenotv.app.data.AppDatabase
 import com.zenotv.app.data.DeviceStorage
 import com.zenotv.app.data.M3uParser
-import com.zenotv.app.data.MediaStoreRepository
+import com.zenotv.app.feature.AudioFxManager
+import com.zenotv.app.feature.GestureHandler
 import com.zenotv.app.player.EngineId
+import com.zenotv.app.player.EngineRouter
+import com.zenotv.app.player.ExoEngine
+import com.zenotv.app.player.IPlayerEngine
+import com.zenotv.app.player.MpvEngine
+import com.zenotv.app.player.PlaySource
 import com.zenotv.app.player.PlaybackError
 import com.zenotv.app.player.StabilityCoordinator
-import com.zenotv.app.player.ExoEngine
-import com.zenotv.app.player.PlaySource
+import com.zenotv.app.player.StabilityManager
 import com.zenotv.app.player.VlcEngine
+import com.zenotv.app.report.CrashScrubber
+import com.zenotv.app.service.PlaybackService
+import com.zenotv.app.ui.tv.TvRemote
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -27,13 +38,26 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Self-test (plan §20, from v1.0.0; scope decided 2026-11-29 12:47):
- * tests everything in the app — engines, library, database, network,
- * permissions, notification, update endpoint, error reporter. Each
- * check returns PASS / FAIL / SKIP with a detail line. Real-network
- * interruptions cannot be tested 100% inside the test — the test
- * simulates them (cuts a stream, checks recovery); real conditions
- * stay for real use.
+ * Self-test (plan §20, from v1.0.0; scope BUILD_SPEC §9): tests
+ * everything in the app — the 7 prototype checks (engines, DNS,
+ * stream connection, audio track, subtitles, remote & focus, local
+ * storage) PLUS the checks the spec mandates beyond the 7: the
+ * coverage matrix (§25-a), the four engine modes including the
+ * «Lecture impossible» message with NO switch in every single-engine
+ * mode, engine coexistence, the stability fault-injection scenarios,
+ * the UI layouts (buttons present), the gestures, the volume boost
+ * and the crash-report scrubbing.
+ *
+ * Every check returns PASS / FAIL / SKIP with a detail line, and the
+ * screen shows what works and what doesn't. Checks are REAL: engine
+ * constructors run, the coordinator is driven through fault
+ * injection, layouts are inflated, the DNS is resolved over HTTPS,
+ * the network is really hit. Anything not implemented is reported
+ * FAIL — never faked green. (The prototype's self-test was a
+ * simulation, always 7/7 — this one is not.)
+ *
+ * No user data is ever used here: stream probes hit example.com and
+ * the GitHub API only; the M3U sample below is synthetic test data.
  *
  * The self-test is TEMPORARY — it is removed from the app when the
  * coach asks for it (same rule as Zeno Play).
@@ -60,25 +84,393 @@ object SelfTest {
     suspend fun run(context: Context): Result = withContext(Dispatchers.IO) {
         val checks = mutableListOf<Check>()
 
-        // 1 — ExoPlayer engine initialises.
+        // Network state, shared by the network checks below.
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = cm.activeNetworkInfo
+        val online = net?.isConnected == true
+
+        // --------------------------------------------------------------
+        // 1-3 — Prototype check 1: the three playback engines.
+        // catch Throwable: a missing native library throws
+        // UnsatisfiedLinkError (an Error, not an Exception).
+        // --------------------------------------------------------------
         checks += try {
             val eng = ExoEngine(context)
             eng.release()
-            Check("exo", "Moteur ExoPlayer", Status.PASS, "Initialisé")
-        } catch (e: Exception) {
-            Check("exo", "Moteur ExoPlayer", Status.FAIL, e.message ?: "Erreur")
+            Check("eng-exo", "Moteur ExoPlayer", Status.PASS, "Initialisé")
+        } catch (t: Throwable) {
+            Check("eng-exo", "Moteur ExoPlayer", Status.FAIL, t.message ?: t.javaClass.simpleName)
         }
 
-        // 2 — VLC engine initialises.
         checks += try {
             val eng = VlcEngine(context)
             eng.release()
-            Check("vlc", "Moteur VLC", Status.PASS, "Initialisé")
-        } catch (e: Exception) {
-            Check("vlc", "Moteur VLC", Status.FAIL, e.message ?: "Erreur")
+            Check("eng-vlc", "Moteur VLC", Status.PASS, "Initialisé")
+        } catch (t: Throwable) {
+            Check("eng-vlc", "Moteur VLC", Status.FAIL, t.message ?: t.javaClass.simpleName)
         }
 
-        // 3 — Room database opens.
+        checks += try {
+            val eng = MpvEngine(context)
+            eng.release()
+            Check("eng-mpv", "Moteur mpv", Status.PASS, "Initialisé")
+        } catch (t: Throwable) {
+            Check("eng-mpv", "Moteur mpv", Status.FAIL, t.message ?: t.javaClass.simpleName)
+        }
+
+        // --------------------------------------------------------------
+        // 4 — The four engine modes (BUILD_SPEC §6): router first pick
+        // per mode + the AUTO decision table + the full chain.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            val hls = PlaySource(id = "t1", title = "T", uri = "https://example.com/live.m3u8", isLive = true)
+            val rtsp = PlaySource(id = "t2", title = "T", uri = "rtsp://example.com/stream")
+            val ass = PlaySource(
+                id = "t3", title = "T", uri = "https://example.com/film.mp4",
+                subtitleUri = "https://example.com/subs.ass"
+            )
+            val drm = PlaySource(
+                id = "t4", title = "T", uri = "https://example.com/film.mpd",
+                drmLicenseUrl = "https://example.com/license"
+            )
+            expect(
+                EngineRouter.firstEngine(hls, EngineRouter.Mode.AUTO, EngineId.EXO) == EngineId.EXO,
+                "AUTO HLS -> EXO"
+            )
+            expect(
+                EngineRouter.firstEngine(rtsp, EngineRouter.Mode.AUTO, EngineId.EXO) == EngineId.VLC,
+                "AUTO RTSP -> VLC"
+            )
+            expect(
+                EngineRouter.firstEngine(ass, EngineRouter.Mode.AUTO, EngineId.EXO) == EngineId.MPV,
+                "AUTO ASS -> MPV"
+            )
+            expect(
+                EngineRouter.firstEngine(drm, EngineRouter.Mode.AUTO, EngineId.EXO) == EngineId.EXO,
+                "AUTO DRM -> EXO"
+            )
+            expect(
+                EngineRouter.firstEngine(hls, EngineRouter.Mode.EXO_ONLY, EngineId.VLC) == EngineId.EXO,
+                "EXO_ONLY -> EXO"
+            )
+            expect(
+                EngineRouter.firstEngine(hls, EngineRouter.Mode.VLC_ONLY, EngineId.EXO) == EngineId.VLC,
+                "VLC_ONLY -> VLC"
+            )
+            expect(
+                EngineRouter.firstEngine(hls, EngineRouter.Mode.MPV_ONLY, EngineId.EXO) == EngineId.MPV,
+                "MPV_ONLY -> MPV"
+            )
+            expect(
+                EngineRouter.nextEngine(EngineId.EXO) == EngineId.VLC &&
+                    EngineRouter.nextEngine(EngineId.VLC) == EngineId.MPV &&
+                    EngineRouter.nextEngine(EngineId.MPV) == null,
+                "chaîne EXO -> VLC -> MPV -> fin"
+            )
+            expect(
+                EngineRouter.FALLBACK_CHAIN ==
+                    listOf(EngineId.EXO, EngineId.VLC, EngineId.MPV),
+                "FALLBACK_CHAIN = EXO, VLC, MPV"
+            )
+            if (failures.isEmpty()) {
+                Check("modes-router", "Modes moteur (4)", Status.PASS, "AUTO + EXO/VLC/MPV seuls, chaîne complète")
+            } else {
+                Check("modes-router", "Modes moteur (4)", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (t: Throwable) {
+            Check("modes-router", "Modes moteur (4)", Status.FAIL, t.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 5 — Single-engine mode (BUILD_SPEC §6, STRICT): NO automatic
+        // switch in any single mode — not even to the next engine.
+        // Retries on the same engine are allowed; a switch is not.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            for (engine in EngineId.values()) {
+                val problem = singleModeNoSwitch(engine)
+                if (problem != null) failures += "${engine.name}: $problem"
+            }
+            // Control: AUTO still switches (EXO -> VLC after retries).
+            val auto = StabilityCoordinator()
+            val live = PlaySource(id = "auto1", title = "T", uri = "https://example.com/live.m3u8", isLive = true)
+            auto.start(live, EngineId.EXO)
+            var last: StabilityCoordinator.Action? = null
+            repeat(4) {
+                val a = auto.onSignal(
+                    StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x")
+                )
+                last = a
+                if (a is StabilityCoordinator.Action.RetrySameEngine ||
+                    a is StabilityCoordinator.Action.SwitchEngine
+                ) {
+                    auto.resolveAction(a.token)
+                }
+            }
+            if (last !is StabilityCoordinator.Action.SwitchEngine ||
+                (last as StabilityCoordinator.Action.SwitchEngine).next != EngineId.VLC
+            ) {
+                failures += "AUTO: pas de bascule EXO -> VLC (dernier: ${last?.describe()})"
+            }
+            if (failures.isEmpty()) {
+                Check(
+                    "modes-single", "Mode seul : aucune bascule", Status.PASS,
+                    "EXO/VLC/MPV seuls -> abandon, AUTO -> bascule"
+                )
+            } else {
+                Check("modes-single", "Mode seul : aucune bascule", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (t: Throwable) {
+            Check("modes-single", "Mode seul : aucune bascule", Status.FAIL, t.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 6 — The single-mode failure message must be exactly
+        // «Lecture impossible» (BUILD_SPEC §6).
+        // --------------------------------------------------------------
+        checks += run {
+            val text = try {
+                context.getString(R.string.error_play)
+            } catch (_: Exception) {
+                ""
+            }
+            if (text.contains("Lecture impossible")) {
+                Check("msg-fail", "Message « Lecture impossible »", Status.PASS, text)
+            } else {
+                Check(
+                    "msg-fail", "Message « Lecture impossible »", Status.FAIL,
+                    "texte actuel : «$text»"
+                )
+            }
+        }
+
+        // --------------------------------------------------------------
+        // 7 — Prototype check 2: DNS resolution (plan 12-ج), over
+        // HTTPS to the selected provider, never the system DNS.
+        // --------------------------------------------------------------
+        checks += if (!online) {
+            Check("dns", "DNS", Status.SKIP, "Hors ligne — DNS non testé")
+        } else try {
+            val provider = DnsConfig.selectedProvider()
+            val addresses = DnsConfig.currentDns.lookup("example.com")
+            val answered = DnsConfig.lastAnsweringProvider
+            Check(
+                "dns", "DNS (${provider.label})", Status.PASS,
+                "${addresses.size} adresse(s) — répondu par ${answered?.label ?: provider.label}"
+            )
+        } catch (e: Exception) {
+            Check("dns", "DNS", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 8 — Prototype check 3: stream connection (real HTTPS hit on
+        // example.com — connectivity only, no user content).
+        // --------------------------------------------------------------
+        checks += if (!online) {
+            Check("stream", "Connexion au flux", Status.SKIP, "Hors ligne — flux non testé")
+        } else try {
+            val req = Request.Builder().url("https://example.com/").build()
+            http.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    Check("stream", "Connexion au flux", Status.PASS, "HTTP ${resp.code}")
+                } else {
+                    Check("stream", "Connexion au flux", Status.FAIL, "HTTP ${resp.code}")
+                }
+            }
+        } catch (e: Exception) {
+            Check("stream", "Connexion au flux", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 9 — Prototype check 4: audio track — AudioManager + the
+        // track-selection API on the unified contract and all engines.
+        // --------------------------------------------------------------
+        checks += try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val failures = mutableListOf<String>()
+            if (am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) <= 0) {
+                failures += "STREAM_MUSIC indisponible"
+            }
+            val engines = listOf(
+                ExoEngine::class.java, VlcEngine::class.java, MpvEngine::class.java
+            )
+            for (cls in engines) {
+                val hasMethod = try {
+                    cls.getMethod("selectAudioTrack", String::class.java)
+                    true
+                } catch (_: NoSuchMethodException) {
+                    false
+                }
+                if (!hasMethod) failures += "${cls.simpleName}: selectAudioTrack absent"
+                if (!IPlayerEngine::class.java.isAssignableFrom(cls)) {
+                    failures += "${cls.simpleName}: pas un IPlayerEngine"
+                }
+            }
+            try {
+                ExoEngine::class.java.getMethod("audioSessionId")
+            } catch (_: NoSuchMethodException) {
+                failures += "ExoEngine: audioSessionId absent (EQ)"
+            }
+            if (failures.isEmpty()) {
+                Check("audio", "Piste audio", Status.PASS, "AudioManager + sélection sur 3 moteurs")
+            } else {
+                Check("audio", "Piste audio", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("audio", "Piste audio", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 10 — Prototype check 5: subtitles — selection API on all
+        // three engines.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            val engines = listOf(
+                ExoEngine::class.java, VlcEngine::class.java, MpvEngine::class.java
+            )
+            for (cls in engines) {
+                val hasMethod = try {
+                    cls.getMethod("selectSubtitleTrack", String::class.java)
+                    true
+                } catch (_: NoSuchMethodException) {
+                    false
+                }
+                if (!hasMethod) failures += "${cls.simpleName}: selectSubtitleTrack absent"
+            }
+            if (failures.isEmpty()) {
+                Check("subs", "Sous-titres", Status.PASS, "Sélection sur 3 moteurs")
+            } else {
+                Check("subs", "Sous-titres", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("subs", "Sous-titres", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 11 — Prototype check 6: remote & focus — TvRemote key
+        // routing, back layers and focus memory (pure logic).
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP)
+            expect(
+                TvRemote.routeKey(KeyEvent.KEYCODE_DPAD_UP, down) == TvRemote.KeyResult.NOT_HANDLED,
+                "DPAD_UP -> écran"
+            )
+            expect(
+                TvRemote.routeKey(KeyEvent.KEYCODE_DPAD_CENTER, down) == TvRemote.KeyResult.NOT_HANDLED,
+                "DPAD_CENTER -> écran"
+            )
+            expect(
+                TvRemote.routeKey(KeyEvent.KEYCODE_BACK, down) == TvRemote.KeyResult.EXIT_SCREEN,
+                "BACK -> EXIT_SCREEN"
+            )
+            expect(
+                TvRemote.routeKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, down) == TvRemote.KeyResult.HANDLED,
+                "MEDIA_PLAY_PAUSE -> contrôleur"
+            )
+            expect(
+                TvRemote.routeKey(KeyEvent.KEYCODE_MEDIA_NEXT, down) == TvRemote.KeyResult.HANDLED,
+                "MEDIA_NEXT -> contrôleur"
+            )
+            expect(TvRemote.backLayer(true, true) == TvRemote.BackLayer.SHEET, "back: feuille d'abord")
+            expect(TvRemote.backLayer(false, true) == TvRemote.BackLayer.PLAYER, "back: lecteur ensuite")
+            expect(TvRemote.backLayer(false, false) == TvRemote.BackLayer.SCREEN, "back: écran enfin")
+            val memory = TvRemote.FocusMemory()
+            memory.remember("live", 12345)
+            expect(memory.lastFocusedViewId("live") == 12345, "mémoire focus: aller-retour")
+            memory.clear("live")
+            expect(memory.lastFocusedViewId("live") == null, "mémoire focus: effacée")
+            if (failures.isEmpty()) {
+                Check("remote", "Télécommande & focus", Status.PASS, "Routage + back + mémoire focus")
+            } else {
+                Check("remote", "Télécommande & focus", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("remote", "Télécommande & focus", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 12 — UI layouts: every screen inflates and its key buttons
+        // exist (real check of button placement, BUILD_SPEC §9).
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            val inflater = LayoutInflater.from(context)
+            val layouts = listOf(
+                Triple(
+                    "principale", R.layout.activity_main,
+                    listOf(R.id.btnAdd, R.id.btnSettings, R.id.posterGrid)
+                ),
+                Triple(
+                    "lecteur", R.layout.activity_player,
+                    listOf(R.id.surfaceView, R.id.gestureOverlay, R.id.btnPlayPause, R.id.seekBar)
+                ),
+                Triple(
+                    "réglages", R.layout.activity_settings,
+                    listOf(R.id.btnCheckUpdate, R.id.btnSelfTest, R.id.spinnerEngine, R.id.spinnerDns, R.id.switchErrorReporting)
+                ),
+                Triple(
+                    "autotest", R.layout.activity_self_test,
+                    listOf(R.id.btnRunTest, R.id.summaryText, R.id.resultsText, R.id.btnSendReport)
+                )
+            )
+            for ((name, layoutId, viewIds) in layouts) {
+                try {
+                    val root = inflater.inflate(layoutId, null)
+                    for (id in viewIds) {
+                        if (root.findViewById<View>(id) == null) {
+                            failures += "$name: vue $id absente"
+                        }
+                    }
+                } catch (t: Throwable) {
+                    failures += "$name: gonflage échoué (${t.message})"
+                }
+            }
+            if (failures.isEmpty()) {
+                Check("ui-layouts", "Interfaces (boutons)", Status.PASS, "4 écrans gonflés, boutons présents")
+            } else {
+                Check("ui-layouts", "Interfaces (boutons)", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("ui-layouts", "Interfaces (boutons)", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 13 — Prototype check 7: local storage (rule 12-d).
+        // --------------------------------------------------------------
+        checks += try {
+            val root = DeviceStorage.ensureFolders(context)
+            val backup = DeviceStorage.backupDatabase(context)
+            val where = if (DeviceStorage.hasAllFilesAccess(context)) {
+                "dossier partagé"
+            } else {
+                "dossier de l'application"
+            }
+            val ok = root.exists() && root.isDirectory &&
+                File(root, "Backups").exists() &&
+                backup != null && backup.exists()
+            Check(
+                "storage", "Stockage local",
+                if (ok) Status.PASS else Status.FAIL,
+                "${root.absolutePath} ($where)"
+            )
+        } catch (e: Exception) {
+            Check("storage", "Stockage local", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 14 — Room database opens.
+        // --------------------------------------------------------------
         checks += try {
             val db = AppDatabase.get(context)
             db.libraryDao().all()
@@ -87,20 +479,9 @@ object SelfTest {
             Check("db", "Base de données", Status.FAIL, e.message ?: "Erreur")
         }
 
-        // 4 — MediaStore scan works.
-        checks += try {
-            val videos = MediaStoreRepository.scanDeviceVideos(context)
-            Check(
-                "mediastore", "Vidéos de l'appareil", Status.PASS,
-                "${videos.size} vidéo(s) trouvée(s)"
-            )
-        } catch (e: Exception) {
-            Check("mediastore", "Vidéos de l'appareil", Status.FAIL, e.message ?: "Erreur")
-        }
-
-        // 5 — M3U parser + classifier + NO-DROP rule: duplicate names,
-        // duplicate URLs, missing logos and bare URLs are all kept;
-        // only an #EXTINF with no URL is counted as malformed.
+        // --------------------------------------------------------------
+        // 15 — M3U parser + classifier + NO-DROP rule (synthetic data).
+        // --------------------------------------------------------------
         checks += try {
             val sample = """
                 #EXTINF:-1 tvg-logo="x" group-title="Cinéma",Film Test
@@ -136,46 +517,21 @@ object SelfTest {
             Check("m3u", "Analyseur M3U", Status.FAIL, e.message ?: "Erreur")
         }
 
-        // 6 — Network available.
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val net = cm.activeNetworkInfo
-        checks += if (net?.isConnected == true) {
-            Check("network", "Réseau", Status.PASS, net.typeName ?: "Connecté")
+        // --------------------------------------------------------------
+        // 16 — Network available.
+        // --------------------------------------------------------------
+        checks += if (online) {
+            Check("network", "Réseau", Status.PASS, net?.typeName ?: "Connecté")
         } else {
             Check("network", "Réseau", Status.SKIP, "Hors ligne — flux réseau non testés")
         }
 
-        // 7 — Storage permission (video).
-        val perm = if (Build.VERSION.SDK_INT >= 33) {
-            android.Manifest.permission.READ_MEDIA_VIDEO
-        } else {
-            android.Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        checks += if (
-            ContextCompat.checkSelfPermission(context, perm) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            Check("permission", "Autorisation stockage", Status.PASS, "Accordée")
-        } else {
-            Check("permission", "Autorisation stockage", Status.FAIL, "Non accordée")
-        }
-
-        // 8 — Notification channel (playback).
-        checks += try {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE)
-                as android.app.NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                nm.getNotificationChannel(
-                    com.zenotv.app.service.PlaybackService.CHANNEL_ID
-                )
-            }
-            Check("notif", "Notifications", Status.PASS, "Canal prêt")
-        } catch (e: Exception) {
-            Check("notif", "Notifications", Status.FAIL, e.message ?: "Erreur")
-        }
-
-        // 9 — Update endpoint reachable (GitHub API).
-        checks += try {
+        // --------------------------------------------------------------
+        // 17 — Update endpoint reachable (GitHub API).
+        // --------------------------------------------------------------
+        checks += if (!online) {
+            Check("update", "Serveur de mise à jour", Status.SKIP, "Hors ligne — non testé")
+        } else try {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/mokni3009-prog/ZenoTV/releases/latest")
                 .header("Accept", "application/vnd.github+json")
@@ -191,39 +547,26 @@ object SelfTest {
             Check("update", "Serveur de mise à jour", Status.FAIL, e.message ?: "Erreur")
         }
 
-        // 10 — Error reporter endpoint reachable.
-        checks += try {
+        // --------------------------------------------------------------
+        // 18 — Error reporter endpoint reachable. Any HTTP response
+        // proves the endpoint is up; no key, no user data is sent.
+        // --------------------------------------------------------------
+        checks += if (!online) {
+            Check("reporter", "Rapports d'erreurs", Status.SKIP, "Hors ligne — non testé")
+        } else try {
             val req = Request.Builder()
-                .url("https://zeno-crash-reporter.streammaster.workers.dev/reports?key=test&limit=1")
+                .url("https://zeno-crash-reporter.streammaster.workers.dev/report")
                 .build()
             http.newCall(req).execute().use { resp ->
-                // Any HTTP response (even 401/403) proves the endpoint is up.
                 Check("reporter", "Rapports d'erreurs", Status.PASS, "HTTP ${resp.code}")
             }
         } catch (e: Exception) {
             Check("reporter", "Rapports d'erreurs", Status.FAIL, e.message ?: "Erreur")
         }
 
-        // 11 — Playback pipeline: prepare a local silent test is not
-        // possible without a file, so verify the router + controller
-        // wiring instead (engine choice + snapshot round-trip).
-        checks += try {
-            val source = PlaySource(
-                id = "selftest", uri = "file:///tmp/selftest.mp4",
-                title = "Self-test", isLive = false
-            )
-            val router = com.zenotv.app.player.EngineRouter
-                .firstEngine(source, com.zenotv.app.player.EngineRouter.Mode.AUTO, EngineId.EXO)
-            Check(
-                "pipeline", "Chaîne de lecture", Status.PASS,
-                "Moteur choisi : ${router.name}"
-            )
-        } catch (e: Exception) {
-            Check("pipeline", "Chaîne de lecture", Status.FAIL, e.message ?: "Erreur")
-        }
-
-        // 12 — User-Agent = VLC (plan 12-ب): the exact string both
-        // engines present, derived from the bundled libVLC version.
+        // --------------------------------------------------------------
+        // 19 — User-Agent = VLC (plan 12-b).
+        // --------------------------------------------------------------
         checks += run {
             val ua = VlcUserAgent.value
             val ok = ua.matches(Regex("VLC/\\d+\\.\\d+\\.\\d+ LibVLC/\\d+\\.\\d+\\.\\d+"))
@@ -233,34 +576,216 @@ object SelfTest {
             )
         }
 
-        // 13 — Selected DNS resolves via DNS-over-HTTPS (plan 12-ج),
-        // never the system/network DNS. Skipped offline.
-        checks += if (net?.isConnected != true) {
-            Check("dns", "DNS", Status.SKIP, "Hors ligne — DNS non testé")
-        } else try {
-            val provider = com.zenotv.app.DnsConfig.selectedProvider()
-            val addresses = com.zenotv.app.DnsConfig.currentDns.lookup("example.com")
-            val answered = com.zenotv.app.DnsConfig.lastAnsweringProvider
-            Check(
-                "dns", "DNS (${provider.label})", Status.PASS,
-                "${addresses.size} adresse(s) — répondu par ${answered?.label ?: provider.label}"
-            )
-        } catch (e: Exception) {
-            Check("dns", "DNS", Status.FAIL, e.message ?: "Erreur")
-        }
-
-        // 14 — Coexistence: combined fault injection at the coordinator
-        // (plan §34). Pure logic, no playback: drives the single
-        // arbitration owner through multi-fault scenarios and asserts
-        // the exact action sequence — retry budget, coalescing of the
-        // same failure arriving twice, switch-once, offline defer,
-        // user-wins, and the per-mode activation table.
+        // --------------------------------------------------------------
+        // 20 — Crash-report scrubbing (BUILD_SPEC §10, strict): a
+        // report full of user data must come out clean — and a dirty
+        // report must be detectable before sending.
+        // --------------------------------------------------------------
         checks += try {
             val failures = mutableListOf<String>()
             fun expect(cond: Boolean, label: String) {
                 if (!cond) failures += label
             }
-            // --- A: LIVE escalation — retry x3, switch, give up.
+            val dirtyUrl = "ExoPlayer: https://playlist.example.net:8080/get.php?" +
+                "username=abc&password=def — /storage/emulated/0/Zeno TV/ma-liste.m3u"
+            val cleanUrl = CrashScrubber.scrub(dirtyUrl)
+            expect(CrashScrubber.containsUserData(dirtyUrl), "détecte l'URL sale")
+            expect(CrashScrubber.isClean(cleanUrl), "URL nettoyée")
+            expect(!cleanUrl.contains("playlist") && !cleanUrl.contains("username") &&
+                !cleanUrl.contains(".m3u"), "rien ne subsiste de l'URL")
+            val dirtyIds = "MAC 00:1A:2B:3C:4D:5E depuis 192.168.1.10 " +
+                "et 2001:0db8:85a3:0000:0000:8a2e:0370:7334"
+            val cleanIds = CrashScrubber.scrub(dirtyIds)
+            expect(CrashScrubber.isClean(cleanIds), "MAC/IP/IPv6 nettoyés")
+            expect(!cleanIds.contains("00:1A") && !cleanIds.contains("192.168") &&
+                !cleanIds.contains("2001:0db8"), "rien ne subsiste des identifiants")
+            expect(!CrashScrubber.containsUserData("plain crash message"), "message propre accepté")
+            val report = CrashScrubber.scrubReport(
+                "ExoPlayer: https://evil.example/x.m3u8",
+                "at com.zenotv.app.player.ExoEngine.prepare(ExoEngine.kt:275)",
+                mapOf("engine" to "EXO")
+            )
+            expect(report != null, "rapport nettoyable accepté")
+            if (report != null) {
+                expect(!report.first.contains("evil"), "message nettoyé")
+                expect(report.second.contains("com.zenotv.app"), "trace lisible (paquet gardé)")
+                expect(CrashScrubber.isClean(report.first + report.second), "rapport final propre")
+            }
+            if (failures.isEmpty()) {
+                Check("scrub", "Nettoyage des rapports", Status.PASS, "URL/MAC/IP/chemins effacés, paquet gardé")
+            } else {
+                Check("scrub", "Nettoyage des rapports", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("scrub", "Nettoyage des rapports", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 21 — Gestures (BUILD_SPEC rule 26): 10 dp threshold,
+        // horizontal drag = ±10 s per 10 dp step.
+        // --------------------------------------------------------------
+        checks += try {
+            val density = context.resources.displayMetrics.density
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            expect(GestureHandler.DRAG_THRESHOLD_DP == 10f, "seuil = 10 dp")
+            expect(GestureHandler.horizontalSeekMs(10f * density, density) == 10_000L, "10 dp -> +10 s")
+            expect(GestureHandler.horizontalSeekMs(-10f * density, density) == -10_000L, "-10 dp -> -10 s")
+            expect(GestureHandler.horizontalSeekMs(25f * density, density) == 20_000L, "25 dp -> +20 s")
+            expect(GestureHandler.horizontalSeekMs(5f * density, density) == 0L, "5 dp -> 0 (sous le seuil)")
+            if (failures.isEmpty()) {
+                Check("gestures", "Gestes (±10 s / 10 dp)", Status.PASS, "Seuil 10 dp, ±10 s par pas")
+            } else {
+                Check("gestures", "Gestes (±10 s / 10 dp)", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("gestures", "Gestes (±10 s / 10 dp)", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 22 — Audio FX: 10-band EQ (clamped, persisted) + volume
+        // boost to 200% with a soft knee (true +6 dB at 200%).
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            val fx = AudioFxManager()
+            expect(AudioFxManager.boostedGain(0.5f) == 0.5f, "gain 50 % linéaire")
+            expect(AudioFxManager.boostedGain(0.9f) == 0.9f, "gain 90 % = genou")
+            expect(AudioFxManager.boostedGain(2.0f) == 2.0f, "gain 200 % = +6 dB réels")
+            var prev = 0f
+            var monotonic = true
+            var f = 0f
+            while (f <= 2.001f) {
+                val g = AudioFxManager.boostedGain(f)
+                if (g < prev - 0.0001f) monotonic = false
+                prev = g
+                f += 0.1f
+            }
+            expect(monotonic, "courbe monotone 0 -> 200 %")
+            val saved = com.zenotv.app.Prefs.eqBands.copyOf()
+            try {
+                fx.setBand(0, 99f)
+                expect(fx.bandLevels[0] == 15f, "bande clampée à +15 dB")
+                fx.setBand(10, 5f) // out of range: ignored, no crash
+                expect(fx.bandLevels.size == 10, "10 bandes")
+                for (preset in AudioFxManager.EqPreset.values()) {
+                    if (preset.levels.size != 10) failures += "preset ${preset.name}: pas 10 bandes"
+                }
+            } finally {
+                com.zenotv.app.Prefs.eqBands = saved
+            }
+            if (failures.isEmpty()) {
+                Check("audiofx", "Égaliseur + volume 200 %", Status.PASS, "10 bandes, genou, +6 dB à 200 %")
+            } else {
+                Check("audiofx", "Égaliseur + volume 200 %", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("audiofx", "Égaliseur + volume 200 %", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 23 — Playback notification: the foreground service is
+        // declared in the manifest (real check via PackageManager).
+        // --------------------------------------------------------------
+        checks += try {
+            context.packageManager.getServiceInfo(
+                ComponentName(context, PlaybackService::class.java), 0
+            )
+            val channelState = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE)
+                    as android.app.NotificationManager
+                val channel = nm.getNotificationChannel(PlaybackService.CHANNEL_ID)
+                if (channel != null) "canal créé" else "canal créé au démarrage du service"
+            } else {
+                "pas de canaux avant Android 8"
+            }
+            Check("notif", "Notifications", Status.PASS, "Service déclaré ; $channelState")
+        } catch (e: PackageManager.NameNotFoundException) {
+            Check("notif", "Notifications", Status.FAIL, "PlaybackService non déclaré")
+        } catch (e: Exception) {
+            Check("notif", "Notifications", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 24 — Coverage matrix (BUILD_SPEC §25-a): every technique on
+        // every engine in every mode — spot-check the tables the
+        // matrix is built from, plus the 3-engine chain termination.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            expect(
+                StabilityCoordinator.isActive(
+                    StabilityCoordinator.PlaybackMode.LIVE,
+                    StabilityCoordinator.Mechanism.BACK_TO_LIVE_EDGE
+                ),
+                "live-edge actif en LIVE"
+            )
+            expect(
+                !StabilityCoordinator.isActive(
+                    StabilityCoordinator.PlaybackMode.VOD,
+                    StabilityCoordinator.Mechanism.BACK_TO_LIVE_EDGE
+                ),
+                "pas de live-edge en VOD"
+            )
+            expect(
+                !StabilityCoordinator.isActive(
+                    StabilityCoordinator.PlaybackMode.LOCAL,
+                    StabilityCoordinator.Mechanism.SILENT_RETRY
+                ),
+                "pas de retry réseau en LOCAL"
+            )
+            expect(
+                StabilityCoordinator.isActive(
+                    StabilityCoordinator.PlaybackMode.LOCAL,
+                    StabilityCoordinator.Mechanism.RESUME_POSITION
+                ),
+                "reprise en LOCAL"
+            )
+            val live = PlaySource(id = "m1", title = "T", uri = "https://example.com/live.m3u8", isLive = true)
+            val local = PlaySource(id = "m2", title = "T", uri = "file:///sdcard/film.mp4")
+            val vod = PlaySource(id = "m3", title = "T", uri = "https://example.com/film.mp4")
+            expect(StabilityCoordinator.modeFor(live) == StabilityCoordinator.PlaybackMode.LIVE, "mode LIVE")
+            expect(StabilityCoordinator.modeFor(local) == StabilityCoordinator.PlaybackMode.LOCAL, "mode LOCAL")
+            expect(StabilityCoordinator.modeFor(vod) == StabilityCoordinator.PlaybackMode.VOD, "mode VOD")
+            // The chain terminates: at most two switches, then GiveUp.
+            var steps = 0
+            var next: EngineId? = EngineId.EXO
+            while (next != null && steps < 5) {
+                next = EngineRouter.nextEngine(next)
+                steps++
+            }
+            expect(next == null && steps == 3, "chaîne se termine (3 moteurs)")
+            if (failures.isEmpty()) {
+                Check("matrix", "Matrice de couverture", Status.PASS, "LIVE/VOD/LOCAL + chaîne 3 moteurs")
+            } else {
+                Check("matrix", "Matrice de couverture", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("matrix", "Matrice de couverture", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 25 — Coexistence: combined fault injection at the coordinator
+        // (plan §34). Pure logic, no playback: drives the single
+        // arbitration owner through multi-fault scenarios and asserts
+        // the exact action sequence — retry budget, coalescing of the
+        // same failure arriving twice, switch chain EXO -> VLC -> MPV,
+        // offline defer, user-wins, and the per-mode activation table.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            // --- A: LIVE escalation — retry x3, switch VLC, switch MPV, give up.
             val cA = StabilityCoordinator()
             val live = PlaySource(
                 id = "live1", title = "Live",
@@ -300,18 +825,24 @@ object SelfTest {
                 "A7 timeout ignored during switch"
             )
             cA.resolveAction(a4.token)
+            val a5 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(
+                a5 is StabilityCoordinator.Action.SwitchEngine && a5.next == EngineId.MPV,
+                "A8 switch->MPV"
+            )
+            cA.resolveAction(a5.token)
             expect(
                 cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x")) is StabilityCoordinator.Action.GiveUp,
-                "A8 give-up after both engines"
+                "A9 give-up after all three engines"
             )
             val cA2 = StabilityCoordinator()
             cA2.start(live, EngineId.EXO)
             expect(
                 cA2.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.DRM, "x")) is StabilityCoordinator.Action.GiveUp,
-                "A9 DRM give-up"
+                "A10 DRM give-up"
             )
 
-            // --- B: LOCAL — no network retry, straight to switch.
+            // --- B: LOCAL — no network retry, straight through the chain.
             val cB = StabilityCoordinator()
             val local = PlaySource(
                 id = "loc1", title = "Local", uri = "file:///sdcard/film.mp4"
@@ -320,9 +851,16 @@ object SelfTest {
             val b1 = cB.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
             expect(b1 is StabilityCoordinator.Action.SwitchEngine, "B1 local skips retry")
             cB.resolveAction((b1 as StabilityCoordinator.Action.SwitchEngine).token)
+            val b2 = cB.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.CORRUPT_FILE, "x"))
+            expect(
+                b2 is StabilityCoordinator.Action.SwitchEngine &&
+                    (b2 as StabilityCoordinator.Action.SwitchEngine).next == EngineId.MPV,
+                "B2 switch->MPV"
+            )
+            cB.resolveAction((b2 as StabilityCoordinator.Action.SwitchEngine).token)
             expect(
                 cB.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.CORRUPT_FILE, "x")) is StabilityCoordinator.Action.GiveUp,
-                "B2 give-up on VLC"
+                "B3 give-up on MPV"
             )
 
             // --- C: OFFLINE defer, retry fires when network returns.
@@ -334,7 +872,7 @@ object SelfTest {
             expect(
                 cC.onSignal(
                     StabilityCoordinator.Signal.NetworkClassChanged(
-                        com.zenotv.app.player.StabilityManager.NetworkClass.OFFLINE
+                        StabilityManager.NetworkClass.OFFLINE
                     )
                 ) is StabilityCoordinator.Action.None,
                 "C0 offline noted"
@@ -345,7 +883,7 @@ object SelfTest {
             expect(cC.onSignal(StabilityCoordinator.Signal.Freeze) is StabilityCoordinator.Action.None, "C3 freeze coalesced while deferred")
             val c2 = cC.onSignal(
                 StabilityCoordinator.Signal.NetworkClassChanged(
-                    com.zenotv.app.player.StabilityManager.NetworkClass.FAST
+                    StabilityManager.NetworkClass.FAST
                 )
             )
             expect(
@@ -397,7 +935,7 @@ object SelfTest {
             if (failures.isEmpty()) {
                 Check(
                     "coexist", "Stabilité combinée", Status.PASS,
-                    "5 scénarios, 26 assertions"
+                    "5 scénarios, 28 assertions"
                 )
             } else {
                 Check(
@@ -409,29 +947,46 @@ object SelfTest {
             Check("coexist", "Stabilité combinée", Status.FAIL, e.message ?: "Erreur")
         }
 
-        // 15 — On-device storage (rule 12-د): the "Zeno TV"
-        // folders exist and a database backup can be written into
-        // Backups/. Everything stays on the device.
-        checks += try {
-            val root = DeviceStorage.ensureFolders(context)
-            val backup = DeviceStorage.backupDatabase(context)
-            val where = if (DeviceStorage.hasAllFilesAccess(context)) {
-                "dossier partagé"
-            } else {
-                "dossier de l'application"
-            }
-            val ok = root.exists() && root.isDirectory &&
-                File(root, "Backups").exists() &&
-                backup != null && backup.exists()
-            Check(
-                "storage", "Stockage local",
-                if (ok) Status.PASS else Status.FAIL,
-                "${root.absolutePath} ($where)"
-            )
-        } catch (e: Exception) {
-            Check("storage", "Stockage local", Status.FAIL, e.message ?: "Erreur")
-        }
-
         Result(checks)
+    }
+
+    /**
+     * Single-engine contract (plan §6, strict): with
+     * [StabilityCoordinator.setSingleEngineMode] on, the coordinator
+     * must NEVER return a SwitchEngine for [engine] — retries on the
+     * same engine, then GiveUp; a freeze goes straight to GiveUp.
+     * Returns null when the contract holds, else the first violation.
+     */
+    private fun singleModeNoSwitch(engine: EngineId): String? {
+        val src = PlaySource(
+            id = "single-${engine.name}", title = "T",
+            uri = "https://example.com/live.m3u8", isLive = true
+        )
+        val c = StabilityCoordinator()
+        c.setSingleEngineMode(true)
+        c.start(src, engine)
+        repeat(3) { i ->
+            val a = c.onSignal(
+                StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x")
+            )
+            if (a !is StabilityCoordinator.Action.RetrySameEngine) {
+                return "retry ${i + 1} = ${a.describe()} (attendu retry)"
+            }
+            c.resolveAction(a.token)
+        }
+        val afterRetries = c.onSignal(
+            StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x")
+        )
+        if (afterRetries !is StabilityCoordinator.Action.GiveUp) {
+            return "après retries: ${afterRetries.describe()} (attendu give-up)"
+        }
+        val c2 = StabilityCoordinator()
+        c2.setSingleEngineMode(true)
+        c2.start(src, engine)
+        val freeze = c2.onSignal(StabilityCoordinator.Signal.Freeze)
+        if (freeze !is StabilityCoordinator.Action.GiveUp) {
+            return "freeze = ${freeze.describe()} (attendu give-up)"
+        }
+        return null
     }
 }

@@ -4,8 +4,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Engine identity — exactly two engines, never both active (plan §1, §4). */
-enum class EngineId { EXO, VLC }
+/** Engine identity — exactly three engines, never more than one active (plan §1, §4). */
+enum class EngineId { EXO, VLC, MPV }
 
 /** Unified error classification (plan §7). The UI and Router only ever
  *  see these classes, never library-specific codes. */
@@ -35,7 +35,8 @@ data class PlaySource(
     val seriesId: String? = null,
     val season: Int? = null,
     val episodeIndex: Int = -1,
-    val isVertical: Boolean = false  // 9:16 — never force landscape
+    val isVertical: Boolean = false,  // 9:16 — never force landscape
+    val channelNumber: Int? = null   // zapping by digits 0-9 (plan §36)
 )
 
 data class Chapter(
@@ -117,6 +118,10 @@ interface IPlayerEngine {
     fun selectSubtitleTrack(id: String?)
     fun attachSurface(surface: Any?)
     fun setQualityPolicy(policy: QualityPolicy)
+    /** Buffer profile from the shared stability layer (plan §16, tech. 9-10):
+     *  the same profile, translated per engine. Default no-op so engines
+     *  that do not need it keep working. */
+    fun setBufferProfile(profile: StabilityManager.BufferProfile) {}
     fun currentPositionMs(): Long
     fun durationMs(): Long
     fun bufferedMs(): Long

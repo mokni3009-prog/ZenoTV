@@ -5,22 +5,53 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
 import com.zenotv.app.player.EngineState
+import com.zenotv.app.report.ErrorReporter
 import com.zenotv.app.ui.PlayerActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Foreground playback service (plan §10): one MediaSession + one
  * notification, owned by the PlayerController. The service keeps
  * playback alive in the background and lets the user control it from
- * the notification (play/pause, ±10 s, close).
+ * the notification (previous / play-pause / next / close).
+ *
+ * Notification buttons: −10 s / play-pause / +10 s / X. For live
+ * channels the UI may install [ZenoTvApp.onNotificationPrevious] /
+ * [ZenoTvApp.onNotificationNext] (zapping); when installed, those
+ * hooks run instead of the ±10 s seek, and returning true consumes
+ * the action.
+ *
+ * Orphan-notification cleanup (Zeno Play v1.0.17 lesson, adapted):
+ *  - X stops playback, removes the notification and stops the
+ *    service (unchanged);
+ *  - when the app is closed (no activity resumed) AND playback is
+ *    stopped (paused or idle) for more than [IDLE_GRACE_MS], the
+ *    service removes its own notification and stops itself — a
+ *    paused player left behind by closing the app with Back/Home
+ *    must not leave a dead notification (the 5 s grace covers
+ *    rotation and slow reconnects at launch);
+ *  - swiping the app from recents ([onTaskRemoved]) does the same
+ *    immediately when nothing is playing;
+ *  - a restart with a null intent (system restart after a crash)
+ *    with an idle controller stops itself instead of re-posting a
+ *    notification for a dead player.
+ * While something is actually playing, the notification stays —
+ * background play is a feature, not a leak.
  */
 class PlaybackService : Service() {
 
@@ -34,6 +65,10 @@ class PlaybackService : Service() {
         const val ACTION_BACK = "com.zenotv.app.BACK"
         const val ACTION_CLOSE = "com.zenotv.app.CLOSE"
         const val EXTRA_START = "start_service"
+
+        /** Grace before the idle cleanup fires (rotation / reconnect). */
+        const val IDLE_GRACE_MS = 5_000L
+        private const val IDLE_CHECK_MS = 1_000L
 
         fun start(context: Context) {
             val intent = Intent(context, PlaybackService::class.java)
@@ -49,30 +84,137 @@ class PlaybackService : Service() {
     private val controller
         get() = ZenoTvApp.controller
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var stateJob: Job? = null
+    private val idleHandler = Handler(Looper.getMainLooper())
+    private var idleSinceMs: Long = 0L
+
+    private val idleCheck = object : Runnable {
+        override fun run() {
+            if (shouldCleanUpIdle()) {
+                if (idleSinceMs == 0L) idleSinceMs = System.currentTimeMillis()
+                if (System.currentTimeMillis() - idleSinceMs >= IDLE_GRACE_MS) {
+                    cleanStop()
+                    return
+                }
+            } else {
+                idleSinceMs = 0L
+            }
+            idleHandler.postDelayed(this, IDLE_CHECK_MS)
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
         startForeground(NOTIF_ID, buildNotification())
+        // Keep the notification and the MediaSession state in step
+        // with the player: play/pause (or engine/title) changes
+        // re-post the notification (fresh icon) and update the
+        // session state for Android Auto / the remote. Also drives
+        // the previous-session marker (a crash inside the video
+        // engine never reaches the exception handler). Position
+        // ticks do NOT re-post anything — only state changes do.
+        var lastPostedKey: Triple<Boolean, com.zenotv.app.player.EngineId, Boolean>? = null
+        stateJob = scope.launch {
+            controller?.uiState?.collect { state ->
+                val key = Triple(
+                    state.engineState is EngineState.Playing,
+                    state.engine, state.isLive
+                )
+                if (key == lastPostedKey) return@collect
+                lastPostedKey = key
+                controller?.updatePlaybackState()
+                startForeground(NOTIF_ID, buildNotification())
+                if (state.engineState is EngineState.Idle) {
+                    ErrorReporter.clearPlaybackSessionMarker(this@PlaybackService)
+                } else {
+                    ErrorReporter.markPlaybackSessionActive(
+                        this@PlaybackService,
+                        state.engine.name, state.isLive
+                    )
+                }
+            }
+        }
+        idleHandler.postDelayed(idleCheck, IDLE_CHECK_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        // Restart after a crash (null intent): no player, no
+        // notification — stop instead of re-posting a dead one.
+        if (intent == null) {
+            if (controller?.uiState?.value?.engineState is EngineState.Idle) {
+                cleanStop()
+                return START_NOT_STICKY
+            }
+            startForeground(NOTIF_ID, buildNotification())
+            return START_STICKY
+        }
+        when (intent.action) {
             ACTION_TOGGLE -> controller?.togglePlayPause()
             ACTION_PLAY -> controller?.playResume()
             ACTION_PAUSE -> controller?.pause()
-            ACTION_FWD -> controller?.seekBy(10_000)
-            ACTION_BACK -> controller?.seekBy(-10_000)
+            ACTION_FWD -> {
+                if (ZenoTvApp.onNotificationNext?.invoke() != true) {
+                    controller?.seekBy(10_000)
+                }
+            }
+            ACTION_BACK -> {
+                if (ZenoTvApp.onNotificationPrevious?.invoke() != true) {
+                    controller?.seekBy(-10_000)
+                }
+            }
             ACTION_CLOSE -> {
                 controller?.stop()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                cleanStop()
                 return START_NOT_STICKY
             }
         }
         startForeground(NOTIF_ID, buildNotification())
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // App swiped from recents: if nothing is playing, the
+        // notification must go with it.
+        if (!isPlaying()) cleanStop()
+    }
+
+    override fun onDestroy() {
+        idleHandler.removeCallbacks(idleCheck)
+        stateJob?.cancel()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    /** Playing right now (a paused player is NOT playing). */
+    private fun isPlaying(): Boolean =
+        controller?.uiState?.value?.engineState is EngineState.Playing
+
+    /**
+     * Idle cleanup condition: the app is closed and nothing is
+     * playing (paused or idle). Rotation / slow reconnects are
+     * covered by the 5 s grace in [idleCheck].
+     */
+    private fun shouldCleanUpIdle(): Boolean {
+        if (isPlaying()) return false
+        if (ZenoTvApp.isAppForeground) return false
+        return true
+    }
+
+    /** Remove the notification and stop the service, cleanly. */
+    private fun cleanStop() {
+        try {
+            ErrorReporter.clearPlaybackSessionMarker(this)
+        } catch (_: Exception) {
+        }
+        idleHandler.removeCallbacks(idleCheck)
+        stateJob?.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun createChannel() {
@@ -150,7 +292,7 @@ class PlaybackService : Service() {
 }
 
 /** Notification action receiver (kept separate for manifest clarity). */
-class PlaybackActionReceiver : BroadcastReceiver() {
+class PlaybackActionReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val serviceIntent = Intent(context, PlaybackService::class.java)
             .setAction(intent.action)

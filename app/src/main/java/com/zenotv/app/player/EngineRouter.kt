@@ -2,26 +2,31 @@ package com.zenotv.app.player
 
 /**
  * EngineRouter (plan §6): picks the FIRST engine from cheap information
- * only — source type, extension, MIME, protocol, DRM presence — without
- * starting any engine. The first pick is never final: the fallback
- * chain (§7) continues on its own if it fails.
+ * only — source type, extension, MIME, protocol, DRM presence, subtitle
+ * format — without starting any engine. The first pick is never final:
+ * the fallback chain (§7) continues on its own if it fails.
  *
  * Decision table (Auto mode):
  *  MP4/WebM standard, device-supported codec  -> ExoPlayer
  *  HLS (m3u8) / DASH official                 -> ExoPlayer
  *  Widevine DRM (licensed, never Netflix)      -> ExoPlayer (only possible)
  *  m3u link after resolving                    -> ExoPlayer if standard, else VLC
- *  Device videos (standard)                    -> ExoPlayer
- *  Heavy MKV, ASS/SSA subtitles, multi-audio   -> ExoPlayer, then VLC
+ *  Heavy MKV, multi-audio                      -> ExoPlayer, then VLC
+ *  Heavy ASS/SSA subtitles / advanced image
+ *    processing (upscaling, tone-mapping)      -> mpv directly (ASS reference)
  *  Rare extension (old AVI, RM, FLV, raw TS,
  *    VOB, ISO/DVD)                             -> VLC directly
  *  RTSP / MMS / non-standard protocol          -> VLC directly
  *  Damaged / incomplete file                   -> VLC directly
- *  Totally unknown source                      -> ExoPlayer, then VLC
+ *  Totally unknown source                      -> ExoPlayer, then VLC, then mpv
+ *
+ * Single-engine mode (Settings: ExoPlayer / VLC / mpv): the chosen
+ * engine is the ONLY engine. There is no fallback in that mode —
+ * ever. On failure the controller shows «Lecture impossible».
  */
 object EngineRouter {
 
-    enum class Mode { AUTO, EXO_ONLY, VLC_ONLY }
+    enum class Mode { AUTO, EXO_ONLY, VLC_ONLY, MPV_ONLY }
 
     private val VLC_DIRECT_EXTENSIONS = setOf(
         "avi", "rm", "rmvb", "flv", "vob", "iso", "img", "wmv", "asf",
@@ -35,6 +40,7 @@ object EngineRouter {
         return when (mode) {
             Mode.EXO_ONLY -> EngineId.EXO
             Mode.VLC_ONLY -> EngineId.VLC
+            Mode.MPV_ONLY -> EngineId.MPV
             Mode.AUTO -> chooseAuto(source, defaultEngine)
         }
     }
@@ -47,10 +53,13 @@ object EngineRouter {
         if (ext in VLC_DIRECT_EXTENSIONS) return EngineId.VLC
         // DRM can only be ExoPlayer (Widevine).
         if (source.drmLicenseUrl != null) return EngineId.EXO
+        // Heavy ASS/SSA subtitles: mpv is the reference renderer
+        // (plan §6, §14) — go there first instead of losing the
+        // formatting on ExoPlayer and switching afterwards.
+        val sub = source.subtitleUri?.lowercase().orEmpty()
+        if (sub.endsWith(".ass") || sub.endsWith(".ssa")) return EngineId.MPV
         // Damaged / incomplete local files go straight to VLC.
         if (isLikelyDamaged(source)) return EngineId.VLC
-        // Heavy ASS subtitle files: Exo first (it renders most ASS),
-        // VLC is the fallback if formatting is lost.
         return defaultEngine
     }
 
@@ -66,11 +75,18 @@ object EngineRouter {
         }
     }
 
-    /** After a failure, which engine is next? At most one switch (§7). */
+    /** After a failure, which engine is next? At most two switches
+     *  (§7): EXO -> VLC -> MPV, then an honest error. Never a loop. */
     fun nextEngine(failed: EngineId): EngineId? {
         return when (failed) {
             EngineId.EXO -> EngineId.VLC
-            EngineId.VLC -> null // both tried — honest error, no infinite loop
+            EngineId.VLC -> EngineId.MPV
+            EngineId.MPV -> null // all three tried — honest error, no infinite loop
         }
     }
+
+    /** The full fallback chain in order (for the self-test / UI badge). */
+    val FALLBACK_CHAIN: List<EngineId> = listOf(
+        EngineId.EXO, EngineId.VLC, EngineId.MPV
+    )
 }

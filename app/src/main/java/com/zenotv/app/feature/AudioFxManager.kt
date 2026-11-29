@@ -83,6 +83,31 @@ class AudioFxManager {
         sessionId = 0
     }
 
+    companion object {
+        /**
+         * Volume boost to 200% with a soft-knee limiter (Zeno Play
+         * v1.0.6 rule, BUILD_SPEC §5): the gain curve is linear up
+         * to 0.9, then a smooth knee eases the slope — and still
+         * reaches a true 2.0 (+6 dB) at 200%, so the top of the
+         * slider is real boost, not a fake number. Feed the result
+         * to the engine gain stage (ExoPlayer's GainAudioProcessor /
+         * VLC volume 0..200); the 0..100% part is the device
+         * STREAM_MUSIC volume, handled by the PlayerController.
+         * Pure function, unit-tested by the self-test.
+         */
+        fun boostedGain(fraction: Float): Float {
+            val f = fraction.coerceIn(0f, 2f)
+            if (f <= 0.9f) return f
+            val x = ((f - 0.9f) / 1.1f).coerceIn(0f, 1f)
+            val smooth = x * x * (3f - 2f * x) // smoothstep 0..1
+            return 0.9f + 1.1f * smooth
+        }
+
+        /** Device-volume part of a 0..200% fraction (0..100%). */
+        fun deviceVolumeFraction(fraction: Float): Float =
+            fraction.coerceIn(0f, 2f).coerceAtMost(1f)
+    }
+
     enum class EqPreset(val levels: FloatArray) {
         FLAT(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
         BASS(floatArrayOf(6f, 5f, 4f, 2f, 0f, 0f, 0f, 0f, 0f, 0f)),

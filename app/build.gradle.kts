@@ -77,6 +77,15 @@ android {
         viewBinding = true
         buildConfig = true
     }
+
+    sourceSets {
+        getByName("main") {
+            // mpv native libraries live here (renamed libmpv_* — see
+            // MpvEngine.kt): arm64-v8a + armeabi-v7a, same file set in
+            // both ABIs. libVLC comes from its AAR, never from here.
+            jniLibs.srcDirs("src/main/jniLibs")
+        }
+    }
 }
 
 dependencies {
@@ -133,4 +142,76 @@ dependencies {
 
     // SMB — LAN browsing (jcifs-ng): NAS / Windows shares / FTP roots.
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.9")
+}
+
+// ---------------------------------------------------------------------------
+// Native-library audit (plan §12 — FFmpeg isolation, build gate).
+// Runs before every packaging task and FAILS the build on:
+//  1. a missing mpv library in either ABI (libmpv.so must exist in
+//     both arm64-v8a and armeabi-v7a, or the universal APK lies);
+//  2. different .so file sets between the two ABIs;
+//  3. any .so name that collides with the libVLC AAR's names
+//     (libvlc.so / libvlcjni.so / libc++_shared.so) — mpv's FFmpeg
+//     libraries were renamed to libmpv_* precisely so this never
+//     happens.
+// Deliberately NO `pickFirsts` anywhere: a name clash is fixed in
+// the setup, never silently hidden by picking one copy (§12-e).
+// ---------------------------------------------------------------------------
+val VLC_SO_NAMES = setOf("libvlc.so", "libvlcjni.so", "libc++_shared.so")
+val MPV_REQUIRED_SO = listOf(
+    "libmpv.so", "libmpv_player.so",
+    "libmpv_avcodec.so", "libmpv_avdevice.so", "libmpv_avfilter.so",
+    "libmpv_avformat.so", "libmpv_avutil.so",
+    "libmpv_swresample.so", "libmpv_swscale.so", "libmpv_cxx_shared.so"
+)
+
+tasks.register("auditNativeLibs") {
+    group = "verification"
+    description = "Fails the build if the mpv/VLC native libraries collide or are incomplete."
+    doLast {
+        val jniLibs = layout.projectDirectory.dir("src/main/jniLibs").asFile
+        val abis = listOf("arm64-v8a", "armeabi-v7a")
+        val sets = mutableMapOf<String, Set<String>>()
+        for (abi in abis) {
+            val dir = java.io.File(jniLibs, abi)
+            if (!dir.isDirectory) {
+                throw GradleException(
+                    "auditNativeLibs: missing jniLibs/$abi — mpv needs both ABIs"
+                )
+            }
+            val names = dir.listFiles()
+                ?.filter { it.name.endsWith(".so") }
+                ?.map { it.name }?.toSet() ?: emptySet()
+            sets[abi] = names
+            for (name in names) {
+                if (name in VLC_SO_NAMES) {
+                    throw GradleException(
+                        "auditNativeLibs: $abi/$name collides with a libVLC " +
+                            "AAR library — rename it with the libmpv_ prefix (§12)"
+                    )
+                }
+            }
+            val missing = MPV_REQUIRED_SO - names
+            if (missing.isNotEmpty()) {
+                throw GradleException(
+                    "auditNativeLibs: missing mpv libraries in $abi: $missing"
+                )
+            }
+        }
+        if (sets["arm64-v8a"] != sets["armeabi-v7a"]) {
+            throw GradleException(
+                "auditNativeLibs: .so file sets differ between ABIs: " +
+                    "arm64-v8a=${sets["arm64-v8a"]} " +
+                    "armeabi-v7a=${sets["armeabi-v7a"]}"
+            )
+        }
+        println(
+            "auditNativeLibs: OK — ${sets["arm64-v8a"]!!.size} .so files, " +
+                "identical in arm64-v8a + armeabi-v7a, no VLC name collision."
+        )
+    }
+}
+
+tasks.matching { it.name.startsWith("package") }.configureEach {
+    dependsOn("auditNativeLibs")
 }

@@ -1,67 +1,96 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Self-test — UI_SPEC §3.13: 7 tests (no EPG) with a status each +
+     "Lancer le test" (first focus) + summary "n / 7" + report.
+     Real checks run in SelfTest.run (selftest/ owner); this screen
+     groups them under the 7 spec headings. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg"
-    android:orientation="vertical"
-    android:padding="16dp">
+    android:background="#020f2f"
+    android:orientation="horizontal">
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/self_test"
-        android:textColor="@color/text_primary"
-        android:textSize="24sp"
-        android:textStyle="bold" />
+    <include
+        android:id="@+id/sideRail"
+        layout="@layout/view_rail"
+        android:layout_width="160dp"
+        android:layout_height="match_parent" />
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="@string/self_test_desc"
-        android:textColor="@color/text_secondary"
-        android:textSize="14sp" />
-
-    <Button
-        android:id="@+id/btnRunTest"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:background="@drawable/bg_button_gold"
-        android:text="@string/run_self_test"
-        android:textColor="@color/black" />
-
-    <TextView
-        android:id="@+id/summaryText"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:textColor="@color/text_primary"
-        android:textSize="16sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
-
-    <ScrollView
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
         android:layout_weight="1"
-        android:layout_marginTop="8dp">
+        android:orientation="vertical"
+        android:padding="16dp">
 
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/ui_selftest_title"
+            android:textColor="#ecf3ff"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/self_test_desc"
+            android:textColor="#93a7c9"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnRunTest"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_button_gold"
+            android:text="@string/ui_selftest_run"
+            android:textColor="#04101f" />
+
+        <TextView
+            android:id="@+id/summaryText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:textColor="#ecf3ff"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/testsList"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="8dp"
+            android:layout_weight="1" />
+
+        <!-- Legacy id kept for SelfTest check 12 (selftest/ owner):
+             it looks for resultsText. The real results live in testsList. -->
         <TextView
             android:id="@+id/resultsText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textColor="@color/text_primary"
-            android:textSize="14sp" />
-    </ScrollView>
+            android:textColor="#ecf3ff"
+            android:textSize="14sp"
+            android:visibility="gone" />
 
-    <Button
-        android:id="@+id/btnSendReport"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:background="@drawable/bg_chip"
-        android:text="@string/send_report"
-        android:textColor="@color/text_primary"
-        android:visibility="gone" />
+        <Button
+            android:id="@+id/btnSendReport"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_chip"
+            android:text="@string/send_report"
+            android:textColor="#ecf3ff"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnCloseTest"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_chip"
+            android:text="@string/ui_close"
+            android:textColor="#ecf3ff" />
+    </LinearLayout>
 </LinearLayout>

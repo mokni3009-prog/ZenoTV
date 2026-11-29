@@ -70,6 +70,12 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     private var player: ExoPlayer? = null
     private var surfaceView: SurfaceView? = null
     private var policy = QualityPolicy()
+    /** Buffer profile from the shared layer (§16, tech. 9-10): the
+     *  same profile VLC/mpv translate to caching values. Updated by
+     *  the controller at every startEngine(). */
+    private var bufferProfile = StabilityManager.PROFILES.getValue(
+        StabilityManager.NetworkClass.FAST
+    )
     private var positionJobLaunched = false
     private var pendingSubtitleUri: String? = null
     /** Values set before prepare() (the controller sets speed/volume
@@ -87,13 +93,17 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun loadControl(): LoadControl {
-        // Buffer profiles per network (techniques 9-10). Values in ms.
+        // Buffer profiles per network (techniques 9-10): the SAME
+        // values VLC (--network-caching) and mpv (--cache-secs)
+        // translate from the shared StabilityManager profile.
+        // No bandwidth cap: full bandwidth, no artificial limit.
+        val p = bufferProfile
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs */ 15_000,
-                /* maxBufferMs */ 60_000,
-                /* bufferForPlaybackMs */ 2_500,
-                /* bufferForPlaybackAfterRebufferMs */ 5_000
+                /* minBufferMs */ p.minBufferMs,
+                /* maxBufferMs */ p.maxBufferMs,
+                /* bufferForPlaybackMs */ p.forPlaybackMs,
+                /* bufferForPlaybackAfterRebufferMs */ p.forPlaybackAfterRebufferMs
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .setTargetBufferBytes(C.LENGTH_UNSET)
@@ -281,9 +291,11 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             .setMediaId(source.id)
         if (source.isLive) {
             // Stability before latency (technique 21) + catch-up 1.02-1.04x.
+            // Target offset comes from the shared buffer profile
+            // (5-15 s, plan §5): same value VLC/mpv translate.
             builder.setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(10_000)
+                    .setTargetOffsetMs(bufferProfile.liveTargetOffsetMs.toLong())
                     .setMinPlaybackSpeed(1.02f)
                     .setMaxPlaybackSpeed(1.04f)
                     .build()
@@ -387,8 +399,9 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
 
     override fun setSpeed(speed: Float) {
         // Media3 preserves pitch by default (Sonic) — speed without chipmunks.
-        pendingSpeed = speed
-        player?.setPlaybackSpeed(speed)
+        // Contract range 0.25x–4x.
+        pendingSpeed = speed.coerceIn(0.25f, 4f)
+        player?.setPlaybackSpeed(pendingSpeed)
     }
 
     override fun setVolume(volume: Float) {
@@ -433,6 +446,13 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     override fun setQualityPolicy(policy: QualityPolicy) {
         this.policy = policy
         applyQualityPolicy()
+    }
+
+    override fun setBufferProfile(profile: StabilityManager.BufferProfile) {
+        bufferProfile = profile
+        // Applies from the next buildPlayer() (next prepare). A live
+        // re-prepare already rebuilds the player, so a network-class
+        // change is picked up on the next recovery automatically.
     }
 
     override fun currentPositionMs(): Long = player?.currentPosition ?: 0L

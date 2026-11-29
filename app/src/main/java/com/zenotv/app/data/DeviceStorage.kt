@@ -1,9 +1,12 @@
 package com.zenotv.app.data
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.zenotv.app.Prefs
 import java.io.File
@@ -82,6 +85,41 @@ object DeviceStorage {
     }
 
     fun subfolder(context: Context, name: String): File = File(root(context), name)
+
+    /**
+     * Intent for the system All-files-access page (Android 11+).
+     * The first-launch window explains in plain words why the app
+     * asks, then opens this page; "Plus tard" never blocks the app.
+     */
+    fun allFilesAccessIntent(context: Context): Intent =
+        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+
+    /** A playlist file inside Playlists/ (exported m3u lists live here). */
+    fun playlistFile(context: Context, fileName: String): File =
+        File(subfolder(context, "Playlists"), fileName)
+
+    /** A downloaded cover/poster inside Covers/. */
+    fun coverFile(context: Context, fileName: String): File =
+        File(subfolder(context, "Covers"), fileName)
+
+    /** Delete old timestamped database backups, keeping the newest [keep]. */
+    fun pruneOldBackups(context: Context, keep: Int = 7) {
+        try {
+            val backups = subfolder(context, "Backups")
+            val files = backups.listFiles()
+                ?.filter { it.name.startsWith("zeno-tv-") && it.name.endsWith(".db") }
+                ?.sortedByDescending { it.lastModified() }
+                ?: return
+            files.drop(keep).forEach { file ->
+                file.delete()
+                File(file.path + "-wal").delete()
+                File(file.path + "-shm").delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     /** Create the root + all subfolders. Never throws; returns the root. */
     fun ensureFolders(context: Context): File {
