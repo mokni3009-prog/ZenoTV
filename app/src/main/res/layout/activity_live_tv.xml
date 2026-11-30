@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Live TV — prototype .live-grid: 3 columns 23% / 26% / ~51% (gap .8rem).
+<!-- Live TV — prototype .live-grid: 3 columns 27% / 31% / 42% (gap .8rem).
+     v1.0.2 (coach's order): the rail is collapsed to 62dp icons-only
+     on this screen, and the freed 106dp go to the two lists — packages
+     23% -> 27%, channels 26% -> 31% — so package / channel names read
+     in full at 16sp (before: «ICE TV» for a package, «FRAN» for a
+     channel, search hint cut to «Rech» on the coach's phone).
      Packages + Channels are .lv-col panels (gradient 165deg, 1.5px border,
      radius 16px) with .lv-head (5px gold bar + UPPERCASE title) and a
      search box (#060f24). Preview: 16:9 viewport with hue art + serif
@@ -27,11 +32,11 @@
         android:padding="12dp"
         android:weightSum="100">
 
-        <!-- Packages 23% -->
+        <!-- Packages 27% (v1.0.2: widened — names must read in full) -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_weight="23"
+            android:layout_weight="27"
             android:background="@drawable/bg_panel"
             android:orientation="vertical"
             android:padding="12dp">
@@ -88,12 +93,12 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- Channels 26% -->
+        <!-- Channels 31% (v1.0.2: widened — names must read in full) -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_marginStart="13dp"
-            android:layout_weight="26"
+            android:layout_weight="31"
             android:background="@drawable/bg_panel"
             android:orientation="vertical"
             android:padding="12dp">
@@ -150,12 +155,12 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- Preview ~51% -->
+        <!-- Preview 42% -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_marginStart="13dp"
-            android:layout_weight="51"
+            android:layout_weight="42"
             android:orientation="vertical"
             android:paddingTop="4dp">
 

@@ -33,15 +33,13 @@
     <string name="ui_url_m3u8">Stream address (M3U8)</string>
     <string name="ui_paste">Paste</string>
     <string name="ui_add_list_btn">Add playlist</string>
-    <string name="ui_demo_btn">▶ Demo</string>
-    <string name="ui_demo_note">Demo content, without any list.</string>
-    <string name="ui_demo_loading">Loading the demo…</string>
-    <string name="ui_demo_done">Demo loaded: %1$d channels · %2$d movies · %3$d series</string>
     <string name="ui_load_btn">Load</string>
     <string name="ui_choose_file">Choose a .m3u file</string>
     <string name="ui_file_note">The file is read from the device memory, nothing is sent.</string>
     <string name="ui_open_list">Open the playlist</string>
-    <string name="ui_loading_list">Loading the playlist…</string>
+    <string name="ui_loading_list">Loading your playlist…</string>
+    <string name="ui_loading_wait">Please wait…</string>
+    <string name="ui_error_incomplete">Incomplete load: the content was not fully loaded. Please retry.</string>
     <string name="ui_analyzing">Analyzing content…</string>
     <string name="ui_imported_counts">%1$d channels · %2$d movies · %3$d series found</string>
     <string name="ui_error_invalid_url">Please paste a valid address (http:// or https://).</string>
@@ -217,6 +215,7 @@
     <string name="ui_manage_channel_subtitle">Channel · %1$s</string>
     <string name="ui_manage_delete_package">Delete package</string>
     <string name="ui_manage_move">Move to another package</string>
+    <string name="ui_manage_move_target">To package:</string>
     <string name="ui_manage_select_all">Select all</string>
     <string name="ui_manage_up">Move up</string>
     <string name="ui_manage_down">Move down</string>
@@ -233,7 +232,6 @@
     <string name="ui_player_subs_btn">Subtitles</string>
     <string name="ui_player_audio_btn">Audio</string>
     <string name="ui_player_fav_btn">Favorite</string>
-    <string name="ui_player_quality_btn">Quality</string>
     <string name="ui_player_lock_btn">Lock</string>
     <string name="ui_player_quit_btn">Quit</string>
     <string name="ui_player_prev_btn">Previous channel</string>
@@ -241,8 +239,6 @@
     <string name="ui_player_chan_plus">Channel +</string>
     <string name="ui_player_next">Next</string>
     <string name="ui_player_live">LIVE</string>
-    <string name="ui_player_quality">Quality</string>
-    <string name="ui_player_quality_best">Highest quality — the best available version of the stream.</string>
     <string name="ui_player_prev_channel">Previous channel</string>
     <string name="ui_player_quit">Quit</string>
     <string name="ui_player_lock">Lock</string>

@@ -175,7 +175,7 @@ class PosterAdapter(
             val hue = PosterArt.hueFor(item.title, item.category)
             art.setImageDrawable(PosterArt.artDrawable(itemView.context, hue, 192, 288))
             initials.text = PosterArt.initialsFor(item.title, item.category)
-            // Rating badge (bottom-left, blue): only when the demo
+            // Rating badge (bottom-left, blue): only when the
             // metadata carries a rating — never an invented score.
             val rating = PosterArt.metaFor(item.title)?.rating
             if (rating != null) {
@@ -599,16 +599,24 @@ class SelfTestAdapter(
     }
 }
 
-/** Simple text row adapter (methods list, manage lists). */
+/** Simple text row adapter (methods list, manage lists).
+ *  [selected] highlights one row; [selectedSet] (when non-null)
+ *  highlights a whole grabbed block (manage reorder, §41). */
 class TextRowAdapter(
     private var items: List<String>,
     private var selected: String? = null,
+    private var selectedSet: Set<String>? = null,
     private val onClick: (String) -> Unit
 ) : RecyclerView.Adapter<TextRowAdapter.Holder>() {
 
-    fun submit(list: List<String>, selectedItem: String? = null) {
+    fun submit(
+        list: List<String>,
+        selectedItem: String? = null,
+        selectedItems: Set<String>? = null
+    ) {
         items = list
         selected = selectedItem
+        if (selectedItems != null) selectedSet = selectedItems
         notifyDataSetChanged()
     }
 
@@ -625,8 +633,10 @@ class TextRowAdapter(
         private val name: TextView = view.findViewById(R.id.packageName)
         fun bind(text: String) {
             name.text = text
-            name.isSelected = text == selected
-            if (text == selected) {
+            val isSel = if (selectedSet != null) text in selectedSet!!
+            else text == selected
+            name.isSelected = isSel
+            if (isSel) {
                 UiTheme.applyActiveBackground(itemView, itemView.context)
                 name.setTextColor(UiTheme.darkTextInt)
             } else {
@@ -663,6 +673,11 @@ class CheckRowAdapter(
         fun bind(text: String) {
             val box = itemView as CheckBox
             box.text = text
+            // Clear the previous listener BEFORE setting the state:
+            // on rebind, setChecked fires the listener left by the
+            // previous row (a stale closure over the previous name)
+            // and corrupts the selection (v1.0.1 bug).
+            box.setOnCheckedChangeListener(null)
             box.isChecked = text in checked
             box.setOnCheckedChangeListener { _, isChecked -> onToggle(text, isChecked) }
         }

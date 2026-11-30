@@ -250,6 +250,17 @@ class StabilityCoordinator {
     /** Still the current action after a delay? (User action kills it.) */
     fun isCurrent(token: Long): Boolean = inFlight?.token == token
 
+    /**
+     * Simple name of the in-flight action, or null. The continuous
+     * monitor (v1.0.2) uses it to tell a stuck action from a
+     * deliberate wait: DeferUntilNetwork legitimately stays in
+     * flight until the network returns; Retry / Switch / GiveUp
+     * never should — they are executed synchronously, so one still
+     * in flight at the prepare timeout means the coordinator is
+     * stuck between two engines.
+     */
+    val inFlightKind: String? get() = inFlight?.let { it::class.simpleName }
+
     fun silentRetryCount(): Int = silentRetries
 
     fun onSignal(signal: Signal): Action {

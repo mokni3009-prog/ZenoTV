@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Movies / Séries — prototype: rail collapsed 62dp; packages column
-     23% (.lv-col panel with LISTE PACKAGES head + search); right column:
+     33% (v1.0.2, coach's order: was 23% — package names were cut,
+     «DOCUMENTAIRE» showed as «OCUMENTAIR», «HISTOIRE & F..»,
+     «POLICIER &..», «SCIENCE-FIC..» on the coach's phone; the
+     widened column + 16sp rows show the names in full, the longest
+     ones scrolling by marquee on the selected row); right column:
      detail panel on top (backdrop 44% with big serif initials + art ring
      + profile chip top-right + counter bottom-right; serif title; meta
      row: gradient rating badge + gold year · duration · genre + quality
@@ -22,7 +26,7 @@
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="match_parent"
-        android:layout_weight="23"
+        android:layout_weight="33"
         android:background="@drawable/bg_panel"
         android:orientation="vertical"
         android:padding="12dp">
@@ -74,7 +78,7 @@
         android:layout_width="0dp"
         android:layout_height="match_parent"
         android:layout_marginStart="13dp"
-        android:layout_weight="77"
+        android:layout_weight="67"
         android:orientation="vertical"
         android:paddingTop="12dp"
         android:paddingBottom="12dp"

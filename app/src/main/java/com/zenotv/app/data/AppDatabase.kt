@@ -17,7 +17,7 @@ import androidx.room.Update
  *
  * The content comes ONLY from the user's playlists (m3u / m3u8 URL,
  * local m3u file). There is no device-video library, no Xtream, no
- * Stalker, no EPG, no demo content.
+ * Stalker, no EPG, no preloaded content.
  *
  * Entities (database version 4 — continues version 3, never reset):
  *  Profile  = one subscription / source (max 20).

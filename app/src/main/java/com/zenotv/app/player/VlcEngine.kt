@@ -73,7 +73,13 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
             "--live-caching=$caching",
             "--file-caching=1000",
             "--http-reconnect",
-            "--adaptive-logic=predictive",
+            // v1.0.2 (coach's order 2026-11-30): always the highest
+            // quality — «highest» is libVLC's AlwaysBest adaptive
+            // logic (adaptive.cpp: ppsz_logics_values), it always
+            // picks the highest representation of the stream. The
+            // previous «predictive» logic could step down on a slow
+            // network; there is no quality choice any more.
+            "--adaptive-logic=highest",
             "--clock-jitter=0",
             "--no-stats",
             "--no-video-title-show"

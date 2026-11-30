@@ -3,15 +3,15 @@
      header (logo + title + description), .login-grid 38% / 62%:
      method cards on the left (2-line cards, icon + bold name + muted
      description, min-height 3.4rem), form card on the right, fully
-     visible (no scroll, actions at the bottom), only «Ajouter la liste»,
-     then divider + «▶ Démo» + note. Loading = full overlay with spinner
+     visible (no scroll, actions at the bottom), only «Ajouter la liste».
+     Loading = full overlay with spinner
      + «Chargement de la liste…» + counters.
 
      FIX 2026-11-30 (clipping on coach's phone, 720x1600 landscape):
      the form used to need ~366dp of vertical space inside a ~258dp
      content area (360dp screen - 16dp root padding - 54dp header -
      16dp gap), with NO ScrollView and a weight-1 spacer that collapses
-     to 0 on overflow — so «Ajouter la liste» / «▶ Démo» / note were
+     to 0 on overflow — so «Ajouter la liste» was
      pushed below the fold and clipped (screenshots 1-4, AUDIT §7.2 A7).
      Fix: compact chrome + fields (header 36dp, fields/buttons 36dp,
      tightened margins/paddings) so the whole form needs ~259dp
@@ -234,43 +234,22 @@
                         android:minHeight="0dp"
                         android:text="@string/ui_add_list_btn"
                         android:textColor="#04101f" />
-
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginTop="6dp"
-                        android:background="#296EB4FF" />
-
-                    <Button
-                        android:id="@+id/btnDemo"
-                        android:layout_width="match_parent"
-                        android:layout_height="36dp"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_chip"
-                        android:minHeight="0dp"
-                        android:text="@string/ui_demo_btn"
-                        android:textColor="#ecf3ff" />
-
-                    <TextView
-                        android:id="@+id/demoNote"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:gravity="center"
-                        android:text="@string/ui_demo_note"
-                        android:textColor="#64769c"
-                        android:textSize="13sp" />
                 </LinearLayout>
             </ScrollView>
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Prototype #login-overlay: full overlay, spinner + text + counters. -->
+    <!-- v1.0.2 loading page (coach-approved mockup 2026-11-30): full
+         navy page, official logo, thin gold → cyan gradient bar,
+         «Chargement de votre liste…» + «Veuillez patienter…».
+         No buttons, no other elements. The counters line below only
+         appears while the import reports progress (discovered /
+         loaded counts — the verification-gate display). -->
     <FrameLayout
         android:id="@+id/loginOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#CC02061A"
+        android:background="#020f2f"
         android:visibility="gone">
 
         <LinearLayout
@@ -280,11 +259,23 @@
             android:gravity="center_horizontal"
             android:orientation="vertical">
 
+            <ImageView
+                android:layout_width="150dp"
+                android:layout_height="150dp"
+                android:contentDescription="@string/app_name"
+                android:src="@drawable/zeno_tv_logo" />
+
             <ProgressBar
-                android:id="@+id/overlaySpinner"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:indeterminateTint="#3fe3ff" />
+                android:id="@+id/overlayProgress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="300dp"
+                android:layout_height="10dp"
+                android:layout_marginTop="24dp"
+                android:indeterminate="true"
+                android:indeterminateDrawable="@drawable/bg_loading_bar"
+                android:max="100"
+                android:progress="0"
+                android:progressDrawable="@drawable/bg_loading_progress" />
 
             <TextView
                 android:id="@+id/overlayText"
@@ -292,9 +283,17 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="@string/ui_loading_list"
-                android:textColor="#ecf3ff"
-                android:textSize="16sp"
+                android:textColor="#ffffff"
+                android:textSize="18sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/ui_loading_wait"
+                android:textColor="#93a7c9"
+                android:textSize="14sp" />
 
             <TextView
                 android:id="@+id/overlayCounts"

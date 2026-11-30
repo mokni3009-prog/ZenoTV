@@ -33,15 +33,13 @@
     <string name="ui_url_m3u8">عنوان البث (M3U8)</string>
     <string name="ui_paste">لصق</string>
     <string name="ui_add_list_btn">إضافة القائمة</string>
-    <string name="ui_demo_btn">▶ تجريبي</string>
-    <string name="ui_demo_note">محتوى تجريبي، بدون أي قائمة.</string>
-    <string name="ui_demo_loading">جارٍ تحميل المحتوى التجريبي…</string>
-    <string name="ui_demo_done">تم تحميل المحتوى التجريبي: %1$d قناة · %2$d فيلم · %3$d مسلسل</string>
     <string name="ui_load_btn">تحميل</string>
     <string name="ui_choose_file">اختيار ملف .m3u</string>
     <string name="ui_file_note">الملف يُقرأ من ذاكرة الجهاز، ولا يُرسل أي شيء.</string>
     <string name="ui_open_list">فتح القائمة</string>
-    <string name="ui_loading_list">جارٍ تحميل القائمة…</string>
+    <string name="ui_loading_list">جارٍ تحميل قائمتك…</string>
+    <string name="ui_loading_wait">يرجى الانتظار…</string>
+    <string name="ui_error_incomplete">التحميل غير مكتمل: لم يتم تحميل المحتوى بالكامل. يرجى إعادة المحاولة.</string>
     <string name="ui_analyzing">جارٍ تحليل المحتوى…</string>
     <string name="ui_imported_counts">تم العثور على %1$d قناة · %2$d فيلم · %3$d مسلسل</string>
     <string name="ui_error_invalid_url">الصق عنوانًا صحيحًا (http:// أو https://).</string>
@@ -217,6 +215,7 @@
     <string name="ui_manage_channel_subtitle">قناة · %1$s</string>
     <string name="ui_manage_delete_package">حذف الباقة</string>
     <string name="ui_manage_move">نقل إلى باقة أخرى</string>
+    <string name="ui_manage_move_target">إلى الباقة:</string>
     <string name="ui_manage_select_all">تحديد الكل</string>
     <string name="ui_manage_up">أعلى</string>
     <string name="ui_manage_down">أسفل</string>
@@ -233,7 +232,6 @@
     <string name="ui_player_subs_btn">الترجمة</string>
     <string name="ui_player_audio_btn">المسار الصوتي</string>
     <string name="ui_player_fav_btn">المفضلة</string>
-    <string name="ui_player_quality_btn">الجودة</string>
     <string name="ui_player_lock_btn">قفل</string>
     <string name="ui_player_quit_btn">خروج</string>
     <string name="ui_player_prev_btn">القناة السابقة</string>
@@ -241,8 +239,6 @@
     <string name="ui_player_chan_plus">قناة +</string>
     <string name="ui_player_next">التالٍ</string>
     <string name="ui_player_live">مباشر</string>
-    <string name="ui_player_quality">الجودة</string>
-    <string name="ui_player_quality_best">أعلى جودة — أفضل نسخة متاحة من البث.</string>
     <string name="ui_player_prev_channel">القناة السابقة</string>
     <string name="ui_player_quit">خروج</string>
     <string name="ui_player_lock">قفل</string>

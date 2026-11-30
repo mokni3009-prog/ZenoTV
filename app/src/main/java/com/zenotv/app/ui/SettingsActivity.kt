@@ -209,15 +209,10 @@ class SettingsActivity : FullScreenActivity() {
     private fun refreshCurrentList() {
         lifecycleScope.launch {
             val sources = ContentStore.enabledSources(this@SettingsActivity)
-            // The prototype shows «Ma liste · Démo» — the demo list
-            // name. The app's demo seeds the two prototype profiles;
-            // show the first enabled source, with the « · Démo» tag
-            // while the demo dataset is active.
+            // The user's own lists only: name + counts per source.
             findViewById<TextView>(R.id.currentListText).text =
                 if (sources.isEmpty()) getString(R.string.ui_no_list_yet)
-                else if (DemoData.isSeeded(this@SettingsActivity)) {
-                    "${sources.first().name} · Démo"
-                } else {
+                else {
                     sources.joinToString("\n") { s ->
                         "${s.name} — ${s.channelCount} ch · ${s.filmCount} f · ${s.seriesCount} s"
                     }

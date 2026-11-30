@@ -96,7 +96,7 @@ class LiveTvActivity : FullScreenActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_live_tv)
-        SideRail.bind(this, RailSection.LIVE, collapsed = false)
+        SideRail.bind(this, RailSection.LIVE, collapsed = true)
 
         packagesList = findViewById(R.id.packagesList)
         channelsList = findViewById(R.id.channelsList)

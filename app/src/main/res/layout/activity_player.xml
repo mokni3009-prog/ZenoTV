@@ -400,16 +400,6 @@
                 android:textColor="#ecf3ff" />
 
             <Button
-                android:id="@+id/btnQuality"
-                android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_chip"
-                android:minWidth="56dp"
-                android:text="@string/ui_player_quality_btn"
-                android:textColor="#ecf3ff" />
-
-            <Button
                 android:id="@+id/btnLock"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"

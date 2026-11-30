@@ -4,7 +4,11 @@
      NO profile name. Expanded 168dp, collapsed 62dp (icons only).
      Items: min-height 2.7rem (44dp), padding .55rem .6rem, radius 11px,
      gap .3rem. Labels: gradient text (applied in code via PosterArt).
-     Active item = gradient fill + dark text + glow (applied in code). -->
+     Active item = gradient fill + dark text + glow (applied in code).
+     Coach's final decision 2026-11-30: the rail stays CLEAN, NO logo
+     (the earlier order to add the logo is cancelled — «الشريط نظيف
+     بلا لوجو»). The logo stays in the splash, the loading page and
+     the add-list screen, like the prototype. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/railRoot"
     android:layout_width="match_parent"

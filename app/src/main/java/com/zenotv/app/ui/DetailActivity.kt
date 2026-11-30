@@ -215,22 +215,21 @@ class DetailActivity : FullScreenActivity() {
                     },
                     quality = PosterArt.qualityFor(resolved.title, resolved.category)
                 )
-                // Casting: names from castJson, roles from the prototype
-                // formula (hash over the prototype id, demo- stripped).
+                // Casting: names from castJson, roles from a stable
+                // hash of the item id (roles cycle every 6).
                 val names = parseCastNames(castJson)
                 val castSection = findViewById<View>(R.id.castSection)
                 if (names.isEmpty()) {
                     castSection.visibility = View.GONE
                 } else {
                     castSection.visibility = View.VISIBLE
-                    val protoId = resolved.id.removePrefix("demo-")
                     val roles = listOf(
                         R.string.ui_cast_role_1, R.string.ui_cast_role_2,
                         R.string.ui_cast_role_3, R.string.ui_cast_role_4,
                         R.string.ui_cast_role_5, R.string.ui_cast_role_6
                     )
                     castAdapter.submit(names.mapIndexed { i, n ->
-                        CastMember(n, getString(roles[DemoData.castRoleIndex(protoId, i)]))
+                        CastMember(n, getString(roles[castRoleIndex(resolved.id, i)]))
                     })
                 }
             }
@@ -371,6 +370,14 @@ class DetailActivity : FullScreenActivity() {
         val totalMin = (durationMs / 60000).toInt()
         return if (totalMin >= 60) "${totalMin / 60} h ${"%02d".format(totalMin % 60)}"
         else "$totalMin min"
+    }
+
+    /** Role index for the i-th cast member: stable hash of the item id,
+     *  roles cycle every 6 (same formula as before, inlined here). */
+    private fun castRoleIndex(id: String, i: Int): Int {
+        var h = 0L
+        for (c in id) h = (h * 31 + c.code) and 0xFFFFFFFFL
+        return ((h % 20).toInt() + i) % 6
     }
 
     /** castJson is a JSON array of cast names (see MovieEntity). */

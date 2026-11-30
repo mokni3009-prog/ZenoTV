@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1.0.2 loading page — determinate progress drawable for the thin
+     loading bar: translucent track + gold → cyan gradient fill. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@android:id/background"
+        android:drawable="@drawable/bg_progress_track" />
+    <item android:id="@android:id/progress">
+        <clip android:drawable="@drawable/bg_loading_bar" />
+    </item>
+</layer-list>

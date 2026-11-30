@@ -349,9 +349,6 @@ class PlayerActivity : FullScreenActivity() {
             showVolumeOsd((controller.currentVolumeFraction() * 100).toInt())
             scheduleHudHide()
         }
-        findViewById<View>(R.id.btnQuality).setOnClickListener {
-            Toast.makeText(this, R.string.ui_player_quality_best, Toast.LENGTH_SHORT).show()
-        }
         btnFav.setOnClickListener { toggleFavorite() }
         findViewById<View>(R.id.btnLock).setOnClickListener { setLocked(true) }
         findViewById<View>(R.id.btnUnlock).setOnLongClickListener {

@@ -9,6 +9,7 @@ import android.media.session.PlaybackState
 import android.os.PowerManager
 import android.view.SurfaceView
 import com.zenotv.app.Prefs
+import com.zenotv.app.report.ErrorReporter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -100,6 +101,30 @@ class PlayerController(private val context: Context) {
 
     private var engine: IPlayerEngine? = null
     private var currentEngineId: EngineId = EngineId.EXO
+
+    // v1.0.2 engine-error reports (coach's order 2026-11-30): the
+    // failure record of the current item — first failure per engine
+    // (engine + [PlaybackError] class only, never a title/URL/message)
+    // and the hangs already reported for it. Both are reset in
+    // [play] for every new item, so one item can send at most one
+    // report per engine, one GiveUp and one hang per engine+place.
+    private val failedAttempts = mutableListOf<Pair<EngineId, PlaybackError>>()
+    private val reportedHangs = mutableSetOf<Pair<EngineId, String>>()
+
+    /** "exo:NETWORK>vlc:UNKNOWN" — the failure chain so far. */
+    private fun engineChain(): String =
+        failedAttempts.joinToString(">") { "${it.first.name.lowercase()}:${it.second.name}" }
+
+    /** One hang report per engine+place per item (watchdog/prepare
+     *  timeout fire repeatedly while the engine stays frozen). */
+    private fun reportHangIfNew(engineId: EngineId, where: String) {
+        if (reportedHangs.add(engineId to where)) {
+            ErrorReporter.reportEngineHang(
+                context, engineId.name.lowercase(), where
+            )
+        }
+    }
+
     private var currentSource: PlaySource? = null
     private var snapshot = PlaybackSnapshot()
     private var surfaceView: SurfaceView? = null
@@ -206,11 +231,23 @@ class PlayerController(private val context: Context) {
         introSkipped = false
         outroHandled = false
         coordinator.start(source, first)
+        // v1.0.2 engine reports: fresh attempt record for this item.
+        failedAttempts.clear()
+        reportedHangs.clear()
         _uiState.value = _uiState.value.copy(
             title = source.title, isLive = source.isLive, engine = first,
             durationMs = 0L, positionMs = startPositionMs
         )
-        startEngine(first, source, startPositionMs)
+        val started = startEngine(first, source, startPositionMs)
+        if (!started) {
+            // v1.0.2 coord reports: the first engine never
+            // activated — the coordinator is already switching (or
+            // gave up). The engine fact is the ENGINE_CRASH report
+            // above; this is the coordination fact.
+            ErrorReporter.reportCoordEngineNotActivated(
+                context, first.name.lowercase(), "start", engineChain()
+            )
+        }
         // A synchronous start failure already fed the coordinator
         // (onEngineStartFailed): either a fallback engine is now
         // running, or GiveUp stopped everything (engine == null).
@@ -341,6 +378,24 @@ class PlayerController(private val context: Context) {
             // The coordinator decides (rule 4) — and coalesces it if a
             // switch is already in flight.
             if (_uiState.value.engineState is EngineState.Preparing) {
+                // v1.0.2 coord reports: an action still in flight
+                // after the prepare timeout means the coordinator
+                // is stuck between two engines (issued but never
+                // executed). DeferUntilNetwork is a deliberate
+                // wait for the network, not stuck — excluded.
+                coordinator.inFlightKind?.let { kind ->
+                    if (kind != "DeferUntilNetwork") {
+                        ErrorReporter.reportCoordStuck(
+                            context, id.name.lowercase(), kind,
+                            "prepare-timeout"
+                        )
+                    }
+                }
+                // v1.0.2 engine reports: a hung engine (still
+                // preparing after the 20 s timeout) is a coordination
+                // failure too — report it before the coordinator
+                // decides (retry/switch/give-up).
+                reportHangIfNew(id, "prepare-timeout")
                 val action = coordinator.onSignal(
                     StabilityCoordinator.Signal.PrepareTimeout
                 )
@@ -422,6 +477,10 @@ class PlayerController(private val context: Context) {
     // ------------------------------------------------------------------
 
     private fun onFreeze() {
+        // v1.0.2 engine reports: a watchdog freeze is an engine
+        // hang — report it (once per engine per item) before the
+        // coordinator decides.
+        reportHangIfNew(currentEngineId, "watchdog-freeze")
         // Watchdog freeze -> the coordinator decides (rule 4: a frozen
         // engine is never retried on itself). The old one-shot flag is
         // gone: a freeze that persists after a recovery escalates
@@ -431,6 +490,19 @@ class PlayerController(private val context: Context) {
     }
 
     private fun onEngineError(error: PlaybackError, message: String) {
+        // v1.0.2 engine reports: record the FIRST failure of each
+        // engine for this item (dedup: the same failure arrives
+        // twice — engine event AND engine state — and silent
+        // retries re-fail the same engine). Only the error CLASS
+        // is reported, never `message`: engine messages can
+        // contain the stream URL.
+        if (failedAttempts.none { it.first == currentEngineId }) {
+            failedAttempts += currentEngineId to error
+            ErrorReporter.reportEngineFailure(
+                context, currentEngineId.name.lowercase(), error.name,
+                failedAttempts.size, engineChain()
+            )
+        }
         // EVERY stability decision goes through the coordinator (§34).
         // The same failure arrives twice (engine event AND engine
         // state) — the coordinator coalesces the second copy into the
@@ -451,6 +523,15 @@ class PlayerController(private val context: Context) {
         val source = currentSource ?: return
         when (action) {
             is StabilityCoordinator.Action.RetrySameEngine -> {
+                // v1.0.2 (coach's order — «تعذر التشغيل» showed
+                // instantly): recovery is in progress, so the UI
+                // state goes back to Preparing — the screens show
+                // « Chargement… », never « Lecture impossible ».
+                // That message is final-only: it is emitted by
+                // GiveUp, after every real attempt has failed.
+                _uiState.value = _uiState.value.copy(
+                    engineState = EngineState.Preparing
+                )
                 scope.launch {
                     delay(action.backoffMs)
                     // The user may have acted meanwhile — a dead token
@@ -465,8 +546,18 @@ class PlayerController(private val context: Context) {
                     // forever (every later signal coalesced to None)
                     // AND escape the coroutine uncaught (crash).
                     coordinator.resolveAction(action.token)
-                    try {
-                        engine?.prepare(source, pos)
+                    val eng = engine
+                    if (eng == null) {
+                        // v1.0.2 coord reports: a retry with no
+                        // engine at all — nothing is (re)playing,
+                        // the item would sit in Preparing until the
+                        // prepare timeout. The coordinator must know.
+                        ErrorReporter.reportCoordEngineNotActivated(
+                            context, currentEngineId.name.lowercase(),
+                            "retry", engineChain()
+                        )
+                    } else try {
+                        eng.prepare(source, pos)
                     } catch (t: Throwable) {
                         onEngineError(
                             PlaybackError.ENGINE_CRASH,
@@ -476,6 +567,12 @@ class PlayerController(private val context: Context) {
                 }
             }
             is StabilityCoordinator.Action.SwitchEngine -> {
+                // Same rule as the retry above: a switch is a real
+                // new attempt, not a failure — the UI shows
+                // « Chargement… » while the next engine prepares.
+                _uiState.value = _uiState.value.copy(
+                    engineState = EngineState.Preparing
+                )
                 snapshot = snapshot.copy(
                     positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
                     wasPlaying = true
@@ -488,7 +585,16 @@ class PlayerController(private val context: Context) {
                 // coordinator (next switch, or GiveUp) instead of
                 // being swallowed as a coalesced duplicate.
                 coordinator.resolveAction(action.token)
+                val fromEngine = currentEngineId
                 if (!startEngine(action.next, source, snapshot.positionMs)) {
+                    // v1.0.2 coord reports: the switch itself
+                    // failed — the target engine never activated
+                    // (its ENGINE_CRASH is the engine fact, already
+                    // reported; this is the coordination fact).
+                    ErrorReporter.reportCoordSwitchFailed(
+                        context, fromEngine.name.lowercase(),
+                        action.next.name.lowercase(), engineChain()
+                    )
                     // onEngineStartFailed already fed the coordinator:
                     // either the next engine is running now, or
                     // GiveUp stopped everything. Nothing more to do.
@@ -500,6 +606,14 @@ class PlayerController(private val context: Context) {
             }
             is StabilityCoordinator.Action.GiveUp -> {
                 coordinator.resolveAction(action.token)
+                // v1.0.2 engine reports: the full chain — which
+                // engine died where (incl. a switch that died on
+                // start: its ENGINE_CRASH is already in the chain).
+                // Sent once per item, technical only (no title/URL).
+                ErrorReporter.reportEngineGiveUp(
+                    context, engineChain(), failedAttempts.size,
+                    source.isLive, coordinator.singleEngineMode
+                )
                 stop()
                 // Single-engine mode: the exact message is
                 // «Lecture impossible» (plan §6) — no switch was

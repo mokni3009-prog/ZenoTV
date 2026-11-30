@@ -19,7 +19,7 @@ import kotlinx.coroutines.withContext
  * Self-test — UI_SPEC §3.13: 7 tests (EPG removed), each with a status
  * (not run / running / passed / failed / skipped), "Lancer le test"
  * (first focus), summary "n / 7", and a report of what works / what
- * doesn't. Real checks run in SelfTest.run (selftest/ owner — 25
+ * doesn't. Real checks run in SelfTest.run (selftest/ owner — 34
  * checks); this screen groups them under the 7 spec headings and
  * names the underlying checks in each row's detail line, so nothing
  * is claimed that was not actually checked. The mpv native probe

@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Bundle
 import com.zenotv.app.data.AppDatabase
 import com.zenotv.app.report.ErrorReporter
+import com.zenotv.app.ui.UiMonitor
 import com.zenotv.app.update.UpdateChecker
 
 /**
@@ -38,6 +39,10 @@ import com.zenotv.app.update.UpdateChecker
  * notification cleanup (a paused player left behind by closing the
  * app must not leave a dead notification) — the 5 s grace covers
  * rotation and slow reconnects at launch.
+ *
+ * UI monitor (v1.0.2): [UiMonitor] is registered here too — it
+ * re-verifies the side rail and the buttons of every screen on
+ * every resume, for as long as the app runs.
  */
 class ZenoTvApp : Application() {
 
@@ -54,6 +59,12 @@ class ZenoTvApp : Application() {
         // no report.) Marks this run "foreground" for the next start.
         SessionTracker.onAppStart(this)
         registerActivityLifecycleCallbacks(ForegroundTracker)
+        // (3b) v1.0.2 continuous UI monitor: watches the side rail
+        // (collapse / expand) and the buttons of every screen, for
+        // as long as the app runs — faults are reported, never
+        // shown to the user.
+        UiMonitor.start()
+        registerActivityLifecycleCallbacks(UiMonitor)
         // (4) Previous session: a marker left by the PlaybackService
         // means the last session ended while playback was active
         // (crash inside the video engine / native code, or a kill)

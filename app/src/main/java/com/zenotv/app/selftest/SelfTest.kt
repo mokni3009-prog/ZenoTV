@@ -1,8 +1,23 @@
 package com.zenotv.app.selftest
 
 import com.zenotv.app.DnsConfig
+import com.zenotv.app.Prefs
 import com.zenotv.app.R
 import com.zenotv.app.VlcUserAgent
+import com.zenotv.app.data.SourceImporter
+import com.zenotv.app.player.QualityPolicy
+import com.zenotv.app.ui.AddListActivity
+import com.zenotv.app.ui.DetailActivity
+import com.zenotv.app.ui.FavoritesActivity
+import com.zenotv.app.ui.LiveTvActivity
+import com.zenotv.app.ui.ManageStore
+import com.zenotv.app.ui.PlayerActivity
+import com.zenotv.app.ui.ProfilesActivity
+import com.zenotv.app.ui.SettingsActivity
+import com.zenotv.app.ui.UiMonitor
+import com.zenotv.app.ui.VodActivity
+import com.zenotv.app.update.UpdateChecker
+import androidx.constraintlayout.widget.ConstraintLayout
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -55,6 +70,14 @@ import java.util.concurrent.TimeUnit
  * the network is really hit. Anything not implemented is reported
  * FAIL — never faked green. (The prototype's self-test was a
  * simulation, always 7/7 — this one is not.)
+ *
+ * v1.0.2 (coach's order 2026-11-30): extended from 25 to 34
+ * checks — the UI monitor, the engine / coordinator / UI report
+ * types, list loading (m3u / m3u8 master / local file), max
+ * quality, the 16:9 preview, navigation, search + favorites +
+ * §41 store, settings + parental code, and the in-app update.
+ * Checks 26-34 test ALL app functions the plan requires, not
+ * just the first 25.
  *
  * No user data is ever used here: stream probes hit example.com and
  * the GitHub API only; the M3U sample below is synthetic test data.
@@ -422,6 +445,55 @@ object SelfTest {
                 Triple(
                     "autotest", R.layout.activity_self_test,
                     listOf(R.id.btnRunTest, R.id.summaryText, R.id.resultsText, R.id.btnSendReport)
+                ),
+                // v1.0.2 (coach's order 2026-11-30): every screen, not
+                // just the first four — the check must catch a button
+                // that exists in the plan but not in the layout.
+                Triple(
+                    "live-tv", R.layout.activity_live_tv,
+                    listOf(
+                        R.id.sideRail, R.id.searchPackages, R.id.searchChannels,
+                        R.id.packagesList, R.id.channelsList,
+                        R.id.previewSurface, R.id.previewArt
+                    )
+                ),
+                Triple(
+                    "vod", R.layout.activity_vod,
+                    listOf(
+                        R.id.packagesList, R.id.searchPackages,
+                        R.id.btnPlay, R.id.btnDetails, R.id.btnFavorite
+                    )
+                ),
+                Triple(
+                    "ajout-liste", R.layout.activity_add_list,
+                    listOf(
+                        R.id.btnAddList, R.id.btnChooseFile, R.id.btnPaste,
+                        R.id.editUrl, R.id.editName, R.id.loginOverlay,
+                        R.id.overlayProgress
+                    )
+                ),
+                Triple(
+                    "détail", R.layout.activity_detail,
+                    listOf(R.id.btnPlay, R.id.btnFavorite, R.id.btnBack, R.id.btnMyList)
+                ),
+                Triple(
+                    "favoris", R.layout.activity_favorites,
+                    listOf(
+                        R.id.btnGoLive, R.id.btnGoMovies, R.id.btnGoSeries,
+                        R.id.favChannelsList, R.id.favFilmsList
+                    )
+                ),
+                Triple(
+                    "profils", R.layout.activity_profiles,
+                    listOf(R.id.profilesList, R.id.btnAddProfile)
+                ),
+                Triple(
+                    "gestion-§41", R.layout.dialog_manage,
+                    listOf(
+                        R.id.btnManageOk, R.id.btnManageCancel, R.id.btnManageClose,
+                        R.id.btnManageUp, R.id.btnManageDown,
+                        R.id.manageOptions, R.id.manageBody
+                    )
                 )
             )
             for ((name, layoutId, viewIds) in layouts) {
@@ -437,7 +509,7 @@ object SelfTest {
                 }
             }
             if (failures.isEmpty()) {
-                Check("ui-layouts", "Interfaces (boutons)", Status.PASS, "4 écrans gonflés, boutons présents")
+                Check("ui-layouts", "Interfaces (boutons)", Status.PASS, "${layouts.size} écrans gonflés, boutons présents")
             } else {
                 Check("ui-layouts", "Interfaces (boutons)", Status.FAIL, failures.joinToString("; "))
             }
@@ -945,6 +1017,403 @@ object SelfTest {
             }
         } catch (e: Exception) {
             Check("coexist", "Stabilité combinée", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 26 — Continuous UI monitor (v1.0.2): UiMonitor started, and
+        // the last rail / button verifications it recorded. FAIL when
+        // a recorded check found a fault; SKIP when no screen has
+        // been verified yet (the test ran before any resume).
+        // --------------------------------------------------------------
+        checks += run {
+            val rail = UiMonitor.lastRailCheck
+            val buttons = UiMonitor.lastButtonCheck
+            when {
+                !UiMonitor.started -> Check(
+                    "ui-monitor", "Surveillance de l'interface",
+                    Status.FAIL, "UiMonitor non démarré"
+                )
+                rail == null && buttons == null -> Check(
+                    "ui-monitor", "Surveillance de l'interface",
+                    Status.SKIP, "aucun écran vérifié encore"
+                )
+                else -> {
+                    val faults = mutableListOf<String>()
+                    if (rail != null && !rail.ok) {
+                        faults += "rail ${rail.activity}: attendu ${rail.expectedDp}dp, " +
+                            "mesuré ${rail.actualDp}dp, labels=${rail.labelsVisible}"
+                    }
+                    if (buttons != null && buttons.faults.isNotEmpty()) {
+                        faults += "boutons ${buttons.activity}: ${buttons.faults.joinToString(", ")}"
+                    }
+                    if (faults.isEmpty()) {
+                        Check(
+                            "ui-monitor", "Surveillance de l'interface", Status.PASS,
+                            "rail ${rail?.activity ?: "?"} OK, " +
+                                "${buttons?.checked ?: 0} bouton(s) vérifié(s)"
+                        )
+                    } else {
+                        Check(
+                            "ui-monitor", "Surveillance de l'interface",
+                            Status.FAIL, faults.joinToString("; ")
+                        )
+                    }
+                }
+            }
+        }
+
+        // --------------------------------------------------------------
+        // 27 — Engine / coordinator / UI reports scrub clean (v1.0.2):
+        // sample payloads of the new report types must pass
+        // CrashScrubber — and a dirty payload must still be redacted.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            val samples = listOf(
+                Triple(
+                    "engine-error EXO NETWORK attempt=1 chain=exo:NETWORK>vlc:UNKNOWN live=true",
+                    "at com.zenotv.app.player.ExoEngine.prepare(ExoEngine.kt:275)",
+                    mapOf("engine" to "EXO", "type" to "engine-error")
+                ),
+                Triple(
+                    "coord-switch-failed from=EXO to=VLC action=SwitchEngine",
+                    "at com.zenotv.app.player.PlayerController.executeStabilityAction(PlayerController.kt:1)",
+                    mapOf("type" to "coord-switch-failed")
+                ),
+                Triple(
+                    "ui-rail LiveTvActivity expected=62 actual=168 labels=true",
+                    "at com.zenotv.app.ui.UiMonitor.checkRail(UiMonitor.kt:1)",
+                    mapOf("type" to "ui-rail")
+                ),
+                Triple(
+                    "ui-button SettingsActivity btnSelfTest:no-handler",
+                    "at com.zenotv.app.ui.UiMonitor.checkButtons(UiMonitor.kt:1)",
+                    mapOf("type" to "ui-button")
+                )
+            )
+            for ((msg, trace, extras) in samples) {
+                val report = CrashScrubber.scrubReport(msg, trace, extras)
+                expect(report != null, "rapport accepté : $msg")
+                if (report != null) {
+                    expect(
+                        CrashScrubber.isClean(report.first + report.second),
+                        "rapport propre : ${extras["type"]}"
+                    )
+                }
+            }
+            val dirty = CrashScrubber.scrubReport(
+                "engine-error https://evil.example/x.m3u8",
+                "at com.zenotv.app.player.ExoEngine.prepare(ExoEngine.kt:275)",
+                mapOf("engine" to "EXO")
+            )
+            expect(dirty != null && !dirty.first.contains("evil"), "URL sale effacée")
+            if (failures.isEmpty()) {
+                Check("report-types", "Rapports moteur / coordinateur / interface", Status.PASS, "4 types nettoyés, URL sale effacée")
+            } else {
+                Check("report-types", "Rapports moteur / coordinateur / interface", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("report-types", "Rapports moteur / coordinateur / interface", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 28 — List loading (v1.0.2): discovery counts arithmetic,
+        // m3u8 master-manifest detection, local-file parse, and the
+        // no-drop invariant (entries == films + series + channels).
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            val counts = SourceImporter.SourceCounts(channels = 3, films = 1, series = 2, packages = 5)
+            expect(counts.total == 11, "total = 3+1+2+5 = 11 (reçu ${counts.total})")
+            expect(counts.itemsTotal == 6, "itemsTotal = 3+1+2 = 6 (reçu ${counts.itemsTotal})")
+            val master = """
+                #EXTM3U
+                #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360
+                https://example.com/low.m3u8
+                #EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720
+                https://example.com/mid.m3u8
+                #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080
+                https://example.com/high.m3u8
+            """.trimIndent()
+            val masterResult = M3uParser.parse(master.reader().buffered())
+            expect(masterResult.mediaPlaylist, "manifeste maître détecté")
+            expect(masterResult.entries.size == 3, "3 renditions lues (reçu ${masterResult.entries.size})")
+            expect(
+                masterResult.entries.all { it.url.endsWith(".m3u8") },
+                "renditions = URLs .m3u8"
+            )
+            val tmp = File(context.cacheDir, "selftest-list.m3u")
+            try {
+                tmp.writeText(
+                    """
+                    #EXTINF:-1 tvg-logo="x" group-title="Cinéma",Film Test
+                    http://example.com/film.mkv
+                    #EXTINF:-1 group-title="Séries",Série S01E01
+                    http://example.com/s01e01.mkv
+                    #EXTINF:-1 group-title="Infos",Chaîne Test
+                    http://example.com/live.m3u8
+                    #EXTINF:-1 group-title="Cinéma",Film Test
+                    http://example.com/film2.mkv
+                    #EXTINF:-1 group-title="Infos",Chaîne Test 2
+                    http://example.com/live.m3u8
+                    http://example.com/autre-film.mp4
+                    #EXTINF:-1 group-title="Infos",Sans URL
+                    """.trimIndent()
+                )
+                val fileResult = M3uParser.parse(tmp.bufferedReader())
+                val cls = M3uParser.classify(fileResult.entries)
+                expect(fileResult.entries.size == 6, "fichier local : 6 entrées (reçu ${fileResult.entries.size})")
+                expect(
+                    cls.films.size == 3 && cls.series.size == 1 && cls.channels.size == 2,
+                    "fichier local : 3 films / 1 série / 2 chaînes"
+                )
+                expect(fileResult.malformedLines == 1, "fichier local : 1 ligne malformée")
+                expect(
+                    fileResult.entries.size == cls.films.size + cls.series.size + cls.channels.size,
+                    "aucune entrée perdue (6 = 3+1+2)"
+                )
+            } finally {
+                tmp.delete()
+            }
+            if (failures.isEmpty()) {
+                Check("list-loading", "Chargement des listes", Status.PASS, "compteurs + maître m3u8 + fichier local, 0 perdu")
+            } else {
+                Check("list-loading", "Chargement des listes", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("list-loading", "Chargement des listes", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 29 — Max quality (v1.0.2): QualityPolicy defaults = highest
+        // rendition always (no ABR downshift, no caps, hardware
+        // decoding) + the isPlayableUri guard accepts real streams
+        // and rejects only invalid URIs.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            val policy = QualityPolicy()
+            expect(!policy.allowAbrDownshift, "pas de descente ABR")
+            expect(
+                policy.maxWidth == Int.MAX_VALUE &&
+                    policy.maxHeight == Int.MAX_VALUE &&
+                    policy.maxBitrate == Long.MAX_VALUE,
+                "aucun plafond de résolution / débit"
+            )
+            expect(policy.preferHardwareDecoding, "décodage matériel")
+            expect(EngineRouter.isPlayableUri("https://example.com/live.m3u8"), "https HLS accepté")
+            expect(EngineRouter.isPlayableUri("http://example.com/list.m3u"), "http accepté")
+            expect(EngineRouter.isPlayableUri("rtsp://example.com/s"), "rtsp accepté")
+            expect(EngineRouter.isPlayableUri("file:///sdcard/film.mp4"), "fichier local accepté")
+            expect(!EngineRouter.isPlayableUri(null), "null rejeté")
+            expect(!EngineRouter.isPlayableUri(""), "vide rejeté")
+            expect(!EngineRouter.isPlayableUri("   "), "espaces rejetés")
+            expect(!EngineRouter.isPlayableUri("notaurl"), "mot nu rejeté")
+            expect(!EngineRouter.isPlayableUri("ftp://example.com/x"), "ftp rejeté")
+            expect(!EngineRouter.isPlayableUri("relative/path.m3u8"), "chemin relatif rejeté")
+            if (failures.isEmpty()) {
+                Check("max-quality", "Qualité maximale + garde URI", Status.PASS, "ABR désactivé, 4 URI valides / 6 invalides")
+            } else {
+                Check("max-quality", "Qualité maximale + garde URI", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("max-quality", "Qualité maximale + garde URI", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 30 — Preview 16:9 (v1.0.2): the Live TV preview surface and
+        // its art both carry dimensionRatio "H,16:9".
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            val inflater = LayoutInflater.from(context)
+            val root = inflater.inflate(R.layout.activity_live_tv, null)
+            for (id in listOf(R.id.previewSurface, R.id.previewArt)) {
+                val view = root.findViewById<View>(id)
+                if (view == null) {
+                    failures += "vue $id absente"
+                    continue
+                }
+                val params = view.layoutParams as? ConstraintLayout.LayoutParams
+                if (params == null) {
+                    failures += "vue $id : pas de ConstraintLayout.LayoutParams"
+                } else if (params.dimensionRatio != "H,16:9") {
+                    failures += "vue $id : ratio «${params.dimensionRatio}» (attendu H,16:9)"
+                }
+            }
+            if (failures.isEmpty()) {
+                Check("preview-169", "Aperçu 16:9", Status.PASS, "surface + art en H,16:9")
+            } else {
+                Check("preview-169", "Aperçu 16:9", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (t: Throwable) {
+            Check("preview-169", "Aperçu 16:9", Status.FAIL, t.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 31 — Navigation (v1.0.2): every screen is declared in the
+        // manifest, and the VOD modes are the two expected values.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            val activities = listOf(
+                LiveTvActivity::class.java, VodActivity::class.java,
+                FavoritesActivity::class.java, SettingsActivity::class.java,
+                ProfilesActivity::class.java, PlayerActivity::class.java,
+                DetailActivity::class.java, AddListActivity::class.java
+            )
+            for (cls in activities) {
+                try {
+                    context.packageManager.getActivityInfo(
+                        ComponentName(context, cls), 0
+                    )
+                } catch (_: PackageManager.NameNotFoundException) {
+                    failures += "${cls.simpleName} non déclaré"
+                }
+            }
+            if (VodActivity.MODE_MOVIES != "movies") failures += "MODE_MOVIES != movies"
+            if (VodActivity.MODE_SERIES != "series") failures += "MODE_SERIES != series"
+            if (failures.isEmpty()) {
+                Check("navigation", "Navigation (8 écrans)", Status.PASS, "8 activités déclarées, modes movies/series")
+            } else {
+                Check("navigation", "Navigation (8 écrans)", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("navigation", "Navigation (8 écrans)", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 32 — Search + favorites + §41 store (v1.0.2, read-only on
+        // user data): nonsense queries return empty without crashing,
+        // a favorite toggle on a nonexistent id touches nothing, and
+        // the §41 manage store round-trips a test package (cleaned
+        // up afterwards).
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            val db = AppDatabase.get(context)
+            val catalog = db.catalogDao()
+            expect(catalog.searchChannels("zzz-no-such-channel").isEmpty(), "recherche absente -> vide")
+            catalog.searchChannels("%") // no crash on a wildcard
+            catalog.searchMovies("zzz-no-such-film")
+            catalog.searchSeries("zzz-no-such-series")
+            catalog.searchEpisodes("zzz-no-such-episode")
+            val library = db.libraryDao()
+            val before = library.favorites().map { it.id }
+            expect("selftest-absent" !in before, "id de test absent des favoris")
+            library.setFavorite("selftest-absent", true)
+            library.setFavorite("selftest-absent", false)
+            expect(
+                "selftest-absent" !in library.favorites().map { it.id },
+                "id de test toujours absent après bascule"
+            )
+            try {
+                ManageStore.addUserPackage(context, "selftest-tmp")
+                expect(
+                    "selftest-tmp" in ManageStore.userPackages(context),
+                    "paquet de test enregistré"
+                )
+            } finally {
+                ManageStore.removeUserPackage(context, "selftest-tmp")
+            }
+            expect(
+                "selftest-tmp" !in ManageStore.userPackages(context),
+                "paquet de test supprimé"
+            )
+            if (failures.isEmpty()) {
+                Check("search-fav-manage", "Recherche / favoris / gestion §41", Status.PASS, "recherche vide, favoris intacts, paquet §41 aller-retour")
+            } else {
+                Check("search-fav-manage", "Recherche / favoris / gestion §41", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("search-fav-manage", "Recherche / favoris / gestion §41", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 33 — Settings + parental lock (v1.0.2): Prefs round-trip
+        // (saved values come back, restored afterwards) and the
+        // parental code rules (4 digits, exact match only).
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            val savedEngine = Prefs.defaultEngine
+            val savedLang = Prefs.language
+            val savedDns = Prefs.dnsProvider
+            val savedReporting = Prefs.errorReporting
+            val savedCode = Prefs.parentalCode
+            try {
+                Prefs.defaultEngine = "vlc"
+                expect(Prefs.defaultEngine == "vlc", "moteur vlc persisté")
+                Prefs.defaultEngine = "auto"
+                expect(Prefs.defaultEngine == "auto", "moteur auto persisté")
+                Prefs.language = "ar"
+                expect(Prefs.language == "ar", "langue ar persistée")
+                Prefs.dnsProvider = "google"
+                expect(Prefs.dnsProvider == "google", "DNS google persisté")
+                Prefs.errorReporting = !savedReporting
+                expect(Prefs.errorReporting == !savedReporting, "rapports basculés")
+                Prefs.parentalCode = "1234"
+                expect(Prefs.isParentalCodeSet(), "code 1234 reconnu")
+                expect(Prefs.checkParentalCode("1234"), "code 1234 accepté")
+                expect(!Prefs.checkParentalCode("0000"), "code 0000 refusé")
+                Prefs.parentalCode = "12"
+                expect(!Prefs.isParentalCodeSet(), "code 12 refusé (trop court)")
+                Prefs.parentalCode = ""
+                expect(!Prefs.isParentalCodeSet(), "code vide refusé")
+                expect(!Prefs.checkParentalCode("1234"), "aucun code -> refus")
+            } finally {
+                Prefs.defaultEngine = savedEngine
+                Prefs.language = savedLang
+                Prefs.dnsProvider = savedDns
+                Prefs.errorReporting = savedReporting
+                Prefs.parentalCode = savedCode
+            }
+            if (failures.isEmpty()) {
+                Check("settings-parental", "Réglages + code parental", Status.PASS, "aller-retour Prefs, code 4 chiffres")
+            } else {
+                Check("settings-parental", "Réglages + code parental", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("settings-parental", "Réglages + code parental", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 34 — In-app update (v1.0.2): version comparison is correct
+        // (including 1.0.10 > 1.0.9) and the current version reads.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            expect(UpdateChecker.compareVersions("1.0.2", "1.0.1") > 0, "1.0.2 > 1.0.1")
+            expect(UpdateChecker.compareVersions("1.0.10", "1.0.9") > 0, "1.0.10 > 1.0.9")
+            expect(UpdateChecker.compareVersions("1.0.2", "1.0.2") == 0, "1.0.2 == 1.0.2")
+            expect(UpdateChecker.compareVersions("1.0.1", "1.0.2") < 0, "1.0.1 < 1.0.2")
+            val current = UpdateChecker.currentVersion(context)
+            expect(current.isNotBlank(), "version actuelle lisible")
+            if (failures.isEmpty()) {
+                Check("update-check", "Mise à jour interne", Status.PASS, "comparaison correcte, version actuelle $current")
+            } else {
+                Check("update-check", "Mise à jour interne", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("update-check", "Mise à jour interne", Status.FAIL, e.message ?: "Erreur")
         }
 
         Result(checks)

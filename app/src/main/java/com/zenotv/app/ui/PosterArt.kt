@@ -26,7 +26,7 @@ import kotlin.math.min
  */
 object PosterArt {
 
-    // --- Prototype demo metadata (index.html PACKAGES / MOVIES / SERIES) ---
+    // --- Prototype metadata (index.html PACKAGES / MOVIES / SERIES) ---
     private val packageHue = mapOf(
         "BEIN SPORTS SD" to 262, "BEIN SPORTS HD" to 270, "BEIN SPORTS 4K" to 278,
         "ALWAN SPORTS" to 205, "STARS PLAY" to 32, "STARS PLAY 4K" to 40,

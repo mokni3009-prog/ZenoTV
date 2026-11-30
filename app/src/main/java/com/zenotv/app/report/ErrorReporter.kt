@@ -251,6 +251,208 @@ object ErrorReporter {
         )
     }
 
+    // ------------------------------------------------------------------
+    // Engine / coordination reports (v1.0.2, coach's order 2026-11-30):
+    // the reporter must DETECT and SEND player errors (ExoPlayer /
+    // VLC / mpv: playback failure, engine error, native crash) and
+    // coordination errors between the three engines (fallback switch
+    // failure, engine hang, broken coordination).
+    //
+    // PRIVACY — same strict rule as every other report: technical
+    // ONLY. Every value here is an enum name (engine, [PlaybackError]),
+    // a chain position or a count — NEVER a title, a URL, a file name
+    // or a raw error message (engine messages can contain the stream
+    // URL, so they are deliberately NOT passed in: callers send only
+    // the error CLASS). All values pass [CrashScrubber] by
+    // construction; the scrubber still runs as second line of
+    // defence, and a rejected report is dropped, never sent.
+    // Delivery is the same as every report: [report] enqueues to the
+    // local queue (fsync) and sends in the background, or the flush
+    // on the next start sends it — nothing here changes the v1.0.1
+    // queue / flush / crash-handler fixes.
+    // ------------------------------------------------------------------
+
+    /**
+     * One engine failed on the current item (first failure per engine
+     * per item — the caller dedupes, so silent retries do not spam).
+     * [chain] is the failure chain so far, e.g. "exo:NETWORK" or
+     * "exo:NETWORK>vlc:UNKNOWN": engine + error class only.
+     */
+    fun reportEngineFailure(
+        context: Context,
+        engine: String,
+        error: String,
+        attempt: Int,
+        chain: String
+    ) {
+        report(
+            context, "engine-error",
+            "Engine $engine failed: $error (attempt $attempt)",
+            extra = mapOf(
+                "engine" to engine,
+                "error" to error,
+                "attempt" to attempt.toString(),
+                "chain" to chain
+            )
+        )
+    }
+
+    /**
+     * All engines failed for the current item (GiveUp): the full
+     * chain, e.g. "exo:NETWORK>vlc:ENGINE_CRASH>mpv:UNKNOWN", plus
+     * whether the chain even ran (single-engine mode = no switch
+     * was ever attempted) and live/VOD. This is the coordination
+     * failure record: which engine died where in the chain.
+     */
+    fun reportEngineGiveUp(
+        context: Context,
+        chain: String,
+        attempts: Int,
+        isLive: Boolean,
+        singleEngine: Boolean
+    ) {
+        report(
+            context, "engine-giveup",
+            "Playback failed on all engines: $chain",
+            extra = mapOf(
+                "chain" to chain,
+                "attempts" to attempts.toString(),
+                "live" to isLive.toString(),
+                "singleEngine" to singleEngine.toString()
+            )
+        )
+    }
+
+    /**
+     * An engine hung: still preparing after the prepare timeout, or
+     * frozen under the watchdog. [where] is "prepare-timeout" or
+     * "watchdog-freeze" — no message, no position, no title.
+     */
+    fun reportEngineHang(context: Context, engine: String, where: String) {
+        report(
+            context, "engine-hang",
+            "Engine $engine hung: $where",
+            extra = mapOf("engine" to engine, "where" to where)
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Coordinator reports (v1.0.2, coach's order 2026-11-30): the
+    // continuous monitor also catches COORDINATION errors between the
+    // three engines — the switch itself failing, an engine never
+    // activating, the coordinator stuck between two engines. Same
+    // privacy rule: engine / action names and chain positions only.
+    // ------------------------------------------------------------------
+
+    /**
+     * A fallback switch failed: engine [fromEngine] died and the
+     * switch to [toEngine] never activated it (synchronous start
+     * failure). The target engine's ENGINE_CRASH is the engine fact
+     * (already reported); this is the coordination fact.
+     */
+    fun reportCoordSwitchFailed(
+        context: Context,
+        fromEngine: String,
+        toEngine: String,
+        chain: String
+    ) {
+        report(
+            context, "coord-switch-failed",
+            "Coordinator switch failed: $fromEngine -> $toEngine",
+            extra = mapOf(
+                "from" to fromEngine,
+                "to" to toEngine,
+                "chain" to chain
+            )
+        )
+    }
+
+    /**
+     * An engine never activated: [where] is "start" (the first
+     * engine of a new item) or "retry" (a recovery re-prepare ran
+     * with no engine object at all, so nothing could play).
+     */
+    fun reportCoordEngineNotActivated(
+        context: Context,
+        engine: String,
+        where: String,
+        chain: String
+    ) {
+        report(
+            context, "coord-engine-not-activated",
+            "Coordinator: engine $engine did not activate ($where)",
+            extra = mapOf(
+                "engine" to engine,
+                "where" to where,
+                "chain" to chain
+            )
+        )
+    }
+
+    /**
+     * The coordinator is stuck: a [action] (Retry / Switch /
+     * GiveUp — never Defer, which is a deliberate wait for the
+     * network) was still in flight when the prepare timeout fired,
+     * i.e. it was issued but never executed. [where] is
+     * "prepare-timeout".
+     */
+    fun reportCoordStuck(
+        context: Context,
+        engine: String,
+        action: String,
+        where: String
+    ) {
+        report(
+            context, "coord-stuck",
+            "Coordinator stuck: $action in flight while $engine is $where",
+            extra = mapOf(
+                "engine" to engine,
+                "action" to action,
+                "where" to where
+            )
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // UI-monitor reports (v1.0.2, coach's order 2026-11-30): the
+    // continuous monitor watches the side rail and the buttons of
+    // every screen while the app runs. Technical only: activity
+    // simple names, view ids, dp widths, fault codes — never a
+    // title, a URL or any user text.
+    // ------------------------------------------------------------------
+
+    /** The rail did not reach the state its screen asked for. */
+    fun reportUiRail(
+        context: Context,
+        activity: String,
+        expectedDp: Int,
+        actualDp: Int,
+        labelsVisible: Boolean
+    ) {
+        report(
+            context, "ui-rail",
+            "Rail $activity: expected ${expectedDp}dp, actual ${actualDp}dp",
+            extra = mapOf(
+                "activity" to activity,
+                "expectedDp" to expectedDp.toString(),
+                "actualDp" to actualDp.toString(),
+                "labelsVisible" to labelsVisible.toString()
+            )
+        )
+    }
+
+    /** Buttons without a function on a screen: [faults] is
+     *  "viewId:fault,viewId:fault" with fault = "absent" (no such
+     *  view in the layout) or "no-handler" (no click/long-click
+     *  listener — pressing it can do nothing). */
+    fun reportUiButton(context: Context, activity: String, faults: String) {
+        report(
+            context, "ui-button",
+            "Buttons $activity: $faults",
+            extra = mapOf("activity" to activity, "faults" to faults)
+        )
+    }
+
     /**
      * "Previous session crashed" (generic session flag, NOT the
      * playback marker — see [checkPreviousSession]): the last run

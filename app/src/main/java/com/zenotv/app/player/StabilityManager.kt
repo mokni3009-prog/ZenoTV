@@ -30,9 +30,12 @@ import java.util.concurrent.TimeUnit
  *    full re-prepare with a fresh session and re-resolved URL; (3)
  *    engine switch (plan §7) — and an alternate source/server before
  *    giving up.
- *  - ABR: highest STABLE variant — step up when the network allows,
- *    step down one notch before stalling, step back up on its own.
- *    Stability wins a momentary conflict; quality recovers after.
+ *  - ABR: highest variant ALWAYS (v1.0.2, coach's order 2026-11-30 —
+ *    no downshift, no quality choice): the engines are forced to the
+ *    best available rendition (QualityPolicy.allowAbrDownshift=false,
+ *    VLC adaptive-logic=highest, mpv hls-bitrate=max, Exo
+ *    forceHighestSupportedBitrate). Stability is retry / re-prepare /
+ *    engine switch — never a quality step-down.
  *  - Watchdog: playback-progress heartbeat — silence while Playing
  *    means a freeze, and feeds the recovery layers (plan §13).
  *  - Network profiles: buffer durations per network class

@@ -24,7 +24,7 @@
     <string name="ui_not_available_here">Non disponible ici</string>
     <string name="ui_mic_not_available">Recherche vocale non disponible ici</string>
 
-    <!-- Add list (3 methods only — no Stalker; Démo = prototype demo data) -->
+    <!-- Add list (3 methods only — no Stalker) -->
     <string name="ui_add_list_title">Ajouter une liste</string>
     <string name="ui_add_list_desc">Choisissez la méthode de connexion à votre liste.</string>
     <string name="ui_method_m3u">Lien M3U</string>
@@ -39,15 +39,13 @@
     <string name="ui_url_m3u8">Adresse du flux (M3U8)</string>
     <string name="ui_paste">Coller</string>
     <string name="ui_add_list_btn">Ajouter la liste</string>
-    <string name="ui_demo_btn">▶ Démo</string>
-    <string name="ui_demo_note">Contenu de démonstration, sans aucune liste.</string>
-    <string name="ui_demo_loading">Chargement de la démo…</string>
-    <string name="ui_demo_done">Démo chargée : %1$d chaînes · %2$d films · %3$d séries</string>
     <string name="ui_load_btn">Charger</string>
     <string name="ui_choose_file">Choisir un fichier .m3u</string>
     <string name="ui_file_note">Le fichier est lu depuis la mémoire de l\'appareil, rien n\'est envoyé.</string>
     <string name="ui_open_list">Ouvrir la liste</string>
-    <string name="ui_loading_list">Chargement de la liste…</string>
+    <string name="ui_loading_list">Chargement de votre liste…</string>
+    <string name="ui_loading_wait">Veuillez patienter…</string>
+    <string name="ui_error_incomplete">Chargement incomplet : le contenu n’a pas été entièrement chargé. Veuillez réessayer.</string>
     <string name="ui_analyzing">Analyse du contenu…</string>
     <string name="ui_imported_counts">%1$d chaînes · %2$d films · %3$d séries découvertes</string>
     <string name="ui_error_invalid_url">Veuillez coller une adresse valide (http:// ou https://).</string>
@@ -237,6 +235,7 @@
     <string name="ui_manage_channel_subtitle">Chaîne · %1$s</string>
     <string name="ui_manage_delete_package">Supprimer le paquet</string>
     <string name="ui_manage_move">Déplacer vers un autre paquet</string>
+    <string name="ui_manage_move_target">Vers le paquet :</string>
     <string name="ui_manage_select_all">Tout sélectionner</string>
     <string name="ui_manage_up">Monter</string>
     <string name="ui_manage_down">Descendre</string>
@@ -255,7 +254,6 @@
     <string name="ui_player_subs_btn">Sous-titres</string>
     <string name="ui_player_audio_btn">Audio</string>
     <string name="ui_player_fav_btn">Favori</string>
-    <string name="ui_player_quality_btn">Qualité</string>
     <string name="ui_player_lock_btn">Verrouiller</string>
     <string name="ui_player_quit_btn">Quitter</string>
     <string name="ui_player_prev_btn">Chaîne précédente</string>
@@ -263,8 +261,6 @@
     <string name="ui_player_chan_plus">Chaîne +</string>
     <string name="ui_player_next">Suivant</string>
     <string name="ui_player_live">EN DIRECT</string>
-    <string name="ui_player_quality">Qualité</string>
-    <string name="ui_player_quality_best">Qualité maximale — la meilleure version disponible du flux.</string>
     <string name="ui_player_prev_channel">Chaîne précédente</string>
     <string name="ui_player_quit">Quitter</string>
     <string name="ui_player_lock">Verrouiller</string>

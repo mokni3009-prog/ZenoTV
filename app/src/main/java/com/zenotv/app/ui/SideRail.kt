@@ -12,11 +12,13 @@ import com.zenotv.app.R
 /**
  * Side rail — UI_SPEC §2: 6 items in order (Live TV / Movies / Séries /
  * Favori / Setting / Profile), vertically centred, NO logo, NO profile
- * name at the bottom. Expanded 160dp; collapsed 62dp (icons only) in
- * Movies / Séries / Favori / detail screens, expanding on hover /
+ * name at the bottom. Expanded 168dp; collapsed 62dp (icons only) in
+ * Live TV / Movies / Séries / Favori / detail screens, expanding on hover /
  * focus in 0.38 s. Active item = gradient fill + dark text + glow
  * (same treatment as the active channel). Rail titles translate in
  * the 3 languages (strings_ui).
+ * Coach's final decision 2026-11-30: the rail stays CLEAN, NO logo
+ * (the earlier order to add the logo is cancelled).
  */
 enum class RailSection { LIVE, MOVIES, SERIES, FAVORITES, SETTINGS, PROFILES }
 
@@ -89,6 +91,11 @@ object SideRail {
             setRailWidth(rail, activity, COLLAPSED_DP)
             setLabelsVisible(activity, false)
         }
+        // v1.0.2 continuous UI monitor: record the mode this screen
+        // asked for, and verify the rail actually reached it (a rail
+        // that stays expanded in a list screen is the v1.0.1 bug).
+        UiMonitor.noteRailMode(activity, collapsed)
+        UiMonitor.verifyRailNow(activity, collapsed)
     }
 
     private fun isDescendantOf(view: View, parent: View): Boolean {

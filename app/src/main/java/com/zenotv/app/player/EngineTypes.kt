@@ -58,7 +58,12 @@ data class QualityPolicy(
     val maxWidth: Int = Int.MAX_VALUE,
     val maxHeight: Int = Int.MAX_VALUE,
     val maxBitrate: Long = Long.MAX_VALUE,
-    val allowAbrDownshift: Boolean = true // stability may step down first
+    // v1.0.2 (coach's order 2026-11-30): the player ALWAYS gives the
+    // highest picture quality available — no ABR downshift, no manual
+    // quality choice (the «Qualité» button is gone). This is the fixed
+    // behaviour, not a setting: no caller ever sets it to true, and no
+    // stability path steps quality down (only retry / switch / give-up).
+    val allowAbrDownshift: Boolean = false
 )
 
 /** Unified engine states (plan §5). */

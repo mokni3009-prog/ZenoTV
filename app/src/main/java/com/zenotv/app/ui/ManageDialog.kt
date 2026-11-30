@@ -97,10 +97,11 @@ class ManageDialog(
                     R.string.ui_manage_package_subtitle, m.channelCount
                 )
                 addOption(context.getString(R.string.ui_manage_hide_packages)) { showHidePackages(m.packages) }
-                addOption(context.getString(R.string.ui_manage_reorder_packages)) { showReorderPackages(m.packages) }
+                addOption(context.getString(R.string.ui_manage_reorder_packages)) { showReorderPackages(m.packages, m.name) }
                 addOption(context.getString(R.string.ui_manage_lock_package)) { showLockPackage(m.name) }
                 addOption(context.getString(R.string.ui_manage_show_hidden_packages)) { showHiddenPackages() }
                 addOption(context.getString(R.string.ui_manage_new_list)) { showAddPackage() }
+                addOption(context.getString(R.string.ui_manage_delete_package)) { showDeletePackage(m.name) }
             }
             is Mode.Channel -> {
                 title.text = m.channel.title
@@ -111,18 +112,16 @@ class ManageDialog(
                 addOption(context.getString(R.string.ui_manage_hide_channel)) { showHideChannels(m) }
                 addOption(context.getString(R.string.ui_manage_reorder_channels)) { showReorderChannels(m) }
                 addOption(context.getString(R.string.ui_manage_show_hidden_channels)) { showHiddenChannels(m) }
-                addOption(context.getString(R.string.ui_manage_new_list)) { showAddPackage() }
             }
             is Mode.VodPackage -> {
                 title.text = m.name
                 subtitle.text = context.getString(
                     R.string.ui_manage_vod_subtitle, m.titleCount
                 )
-                addOption(context.getString(R.string.ui_manage_reorder_packages)) { showReorderPackages(m.packages) }
+                addOption(context.getString(R.string.ui_manage_reorder_packages)) { showReorderPackages(m.packages, m.name) }
                 addOption(context.getString(R.string.ui_manage_hide_packages)) { showHidePackages(m.packages) }
                 addOption(context.getString(R.string.ui_manage_show_hidden_packages)) { showHiddenPackages() }
                 addOption(context.getString(R.string.ui_manage_lock_package)) { showLockPackage(m.name) }
-                addOption(context.getString(R.string.ui_manage_new_list)) { showAddPackage() }
             }
         }
         // First focus: first option.
@@ -202,15 +201,28 @@ class ManageDialog(
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
+        // Guard against the feedback loop (v1.0.1 bug): assigning
+        // selectAll.isChecked fires its listener, which would
+        // clear/add EVERYTHING. Unchecking one item when all were
+        // checked flipped selectAll true -> false -> the listener
+        // wiped the whole selection, so OK applied an empty set
+        // and hide/show did nothing.
+        var syncingSelectAll = false
         val adapter = CheckRowAdapter(items, checked) { name, isChecked ->
             if (isChecked) checked += name else checked -= name
+            syncingSelectAll = true
             selectAll.isChecked = checked.size == items.size
+            syncingSelectAll = false
         }
         list.adapter = adapter
         selectAll.setOnCheckedChangeListener { _, isChecked ->
+            if (syncingSelectAll) return@setOnCheckedChangeListener
             if (isChecked) checked.addAll(items) else checked.clear()
             adapter.notifyDataSetChanged()
         }
+        syncingSelectAll = true
+        selectAll.isChecked = checked.size == items.size
+        syncingSelectAll = false
         bodyBox.addView(selectAll)
         bodyBox.addView(list)
         onChange(checked)
@@ -242,10 +254,26 @@ class ManageDialog(
         }
     }
 
-    private fun showReorderPackages(packages: List<String>) {
+    /** Moves the whole grabbed block one step, keeping the relative
+     *  order of its items (§41 group reorder). */
+    private fun moveBlock(working: MutableList<String>, grabbed: Set<String>, dir: Int) {
+        if (grabbed.isEmpty()) return
+        val block = working.filter { it in grabbed }
+        val first = working.indexOfFirst { it in grabbed }
+        val last = working.indexOfLast { it in grabbed }
+        if (dir < 0 && first <= 0) return
+        if (dir > 0 && last >= working.size - 1) return
+        working.removeAll(block)
+        val at = (first + dir).coerceIn(0, working.size)
+        working.addAll(at, block)
+    }
+
+    private fun showReorderPackages(packages: List<String>, initiallyGrabbed: String? = null) {
         clearBody()
         val working = packages.toMutableList()
-        var grabbed: String? = null
+        // §41: the long-pressed item is auto-selected on open.
+        val grabbed = mutableSetOf<String>()
+        initiallyGrabbed?.let { if (it in working) grabbed += it }
         val list = RecyclerView(context).apply {
             layoutManager = LinearLayoutManager(context)
             layoutParams = LinearLayout.LayoutParams(
@@ -253,31 +281,23 @@ class ManageDialog(
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        val adapter = TextRowAdapter(working, null) { name ->
-            grabbed = name
-            (list.adapter as? TextRowAdapter)?.submit(working, name)
-        }
+        // Tap toggles membership in the grabbed block; Up/Down move
+        // the whole block as one, keeping relative order.
+        val adapter = TextRowAdapter(working, null, onClick = { name ->
+            if (name in grabbed) grabbed -= name else grabbed += name
+            (list.adapter as? TextRowAdapter)?.submit(working, null, grabbed.toSet())
+        }, selectedSet = grabbed.toSet())
         list.adapter = adapter
         bodyBox.addView(list)
         btnUp.visibility = View.VISIBLE
         btnDown.visibility = View.VISIBLE
         btnUp.setOnClickListener {
-            val g = grabbed ?: return@setOnClickListener
-            val i = working.indexOf(g)
-            if (i > 0) {
-                working.removeAt(i)
-                working.add(i - 1, g)
-                adapter.submit(working, g)
-            }
+            moveBlock(working, grabbed, -1)
+            adapter.submit(working, null, grabbed.toSet())
         }
         btnDown.setOnClickListener {
-            val g = grabbed ?: return@setOnClickListener
-            val i = working.indexOf(g)
-            if (i >= 0 && i < working.size - 1) {
-                working.removeAt(i)
-                working.add(i + 1, g)
-                adapter.submit(working, g)
-            }
+            moveBlock(working, grabbed, +1)
+            adapter.submit(working, null, grabbed.toSet())
         }
         pendingApply = { ManageStore.setPackageOrder(context, working) }
     }
@@ -288,7 +308,9 @@ class ManageDialog(
         val working = if (order.isEmpty()) m.channelsInPackage.map { it.id }.toMutableList()
         else order.filter { id -> m.channelsInPackage.any { it.id == id } }.toMutableList()
         val byId = m.channelsInPackage.associateBy { it.id }
-        var grabbed: String? = null
+        // §41: the long-pressed channel is auto-selected on open.
+        val grabbed = mutableSetOf<String>()
+        if (m.channel.id in working) grabbed += m.channel.id
         val list = RecyclerView(context).apply {
             layoutManager = LinearLayoutManager(context)
             layoutParams = LinearLayout.LayoutParams(
@@ -297,31 +319,23 @@ class ManageDialog(
             )
         }
         fun names() = working.mapNotNull { byId[it]?.title }
-        val adapter = TextRowAdapter(names(), null) { name ->
-            grabbed = byId.entries.firstOrNull { it.value.title == name }?.key
-            (list.adapter as? TextRowAdapter)?.submit(names(), name)
-        }
+        fun grabbedTitles() = grabbed.mapNotNull { byId[it]?.title }.toSet()
+        val adapter = TextRowAdapter(names(), null, onClick = { name ->
+            val id = byId.entries.firstOrNull { it.value.title == name }?.key ?: return@TextRowAdapter
+            if (id in grabbed) grabbed -= id else grabbed += id
+            (list.adapter as? TextRowAdapter)?.submit(names(), null, grabbedTitles())
+        }, selectedSet = grabbedTitles())
         list.adapter = adapter
         bodyBox.addView(list)
         btnUp.visibility = View.VISIBLE
         btnDown.visibility = View.VISIBLE
         btnUp.setOnClickListener {
-            val g = grabbed ?: return@setOnClickListener
-            val i = working.indexOf(g)
-            if (i > 0) {
-                working.removeAt(i)
-                working.add(i - 1, g)
-                adapter.submit(names(), byId[g]?.title)
-            }
+            moveBlock(working, grabbed, -1)
+            adapter.submit(names(), null, grabbedTitles())
         }
         btnDown.setOnClickListener {
-            val g = grabbed ?: return@setOnClickListener
-            val i = working.indexOf(g)
-            if (i >= 0 && i < working.size - 1) {
-                working.removeAt(i)
-                working.add(i + 1, g)
-                adapter.submit(names(), byId[g]?.title)
-            }
+            moveBlock(working, grabbed, +1)
+            adapter.submit(names(), null, grabbedTitles())
         }
         pendingApply = { ManageStore.setChannelOrder(context, m.packageName, working) }
     }
@@ -336,6 +350,20 @@ class ManageDialog(
             else context.getString(R.string.ui_manage_lock)
         }
         bodyBox.addView(text)
+        // Persistent explanation when no parental code is set: the
+        // toast in pendingApply alone disappears, so the user never
+        // learns why locking does nothing (v1.0.1 bug).
+        if (UiPrefs.parentalCode.isEmpty()) {
+            bodyBox.addView(TextView(context).apply {
+                setTextColor(UiTheme.mutedInt)
+                textSize = 14f
+                // Explicit receiver: the enclosing panel already has
+                // a local `val text` (the title view), which would
+                // shadow this TextView's `text` property.
+                this.text = context.getString(R.string.ui_manage_no_code)
+                setPadding(0, UiTheme.dp(context, 8), 0, 0)
+            })
+        }
         var wantLocked = locked
         val toggle = Button(context).apply {
             setBackgroundResource(R.drawable.bg_chip)
@@ -444,6 +472,19 @@ class ManageDialog(
 
     private fun showMoveChannel(m: Mode.Channel) {
         clearBody()
+        // §41 group move: multi-select the channels (the long-pressed
+        // one is pre-checked), pick ONE target package, OK moves the
+        // whole selection to the END of the target, in their order
+        // (ManageStore.moveChannel leaves them out of the target's
+        // stored order, so they land after the ordered rows).
+        val names = m.channelsInPackage.map { it.title }
+        val checkedNames = checkList(names, setOf(m.channel.title)) {}
+        bodyBox.addView(TextView(context).apply {
+            setTextColor(UiTheme.mutedInt)
+            textSize = 14f
+            text = context.getString(R.string.ui_manage_move_target)
+            setPadding(0, UiTheme.dp(context, 16), 0, UiTheme.dp(context, 4))
+        })
         var target: String? = null
         val list = RecyclerView(context).apply {
             layoutManager = LinearLayoutManager(context)
@@ -459,7 +500,12 @@ class ManageDialog(
         list.adapter = adapter
         bodyBox.addView(list)
         pendingApply = {
-            target?.let { ManageStore.moveChannel(context, m.channel.id, it) }
+            val t = target
+            if (t != null) {
+                for (ch in m.channelsInPackage) {
+                    if (ch.title in checkedNames) ManageStore.moveChannel(context, ch.id, t)
+                }
+            }
         }
     }
 }

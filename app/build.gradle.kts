@@ -18,8 +18,8 @@ android {
         applicationId = "com.zenotv.app"
         minSdk = 23
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
         // Restrict packaged native libraries to the two ARM ABIs.
         // This is what actually limits the UNIVERSAL apk: the splits
         // include() list below only limits the per-ABI split APKs.
@@ -155,10 +155,11 @@ dependencies {
 
     // Chromecast — Cast SDK (sender): cast video to TV, phone stays remote.
     // Pinned at 21.4.0: Cast 22.x/23.x pull a beta mediarouter
-    // (1.8.0-beta01 / 1.9.0-beta01) and 23.x declares minCompileSdk 37
-    // in its AAR metadata; there is no android-37 platform in the SDK
-    // repository yet (verified 2026-11-30). 21.4.0 is the newest Cast
-    // version that builds against compileSdk 36.
+    // (1.8.0-beta01 / 1.9.0-beta01) and that mediarouter declares
+    // minCompileSdk 37 in its AAR metadata (verified 2026-11-30
+    // from the 23.0.0 POM + the 1.9.0-beta01 AAR); there is no
+    // android-37 platform in the SDK repository yet. 21.4.0 is the
+    // newest Cast version that builds against compileSdk 36.
     implementation("com.google.android.gms:play-services-cast-framework:21.4.0")
 
     // SMB — LAN browsing (jcifs-ng): NAS / Windows shares / FTP roots.

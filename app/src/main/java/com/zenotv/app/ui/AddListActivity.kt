@@ -11,6 +11,7 @@ import android.text.TextWatcher
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.addCallback
@@ -31,8 +32,12 @@ import kotlinx.coroutines.withContext
 /**
  * Add list — prototype .login-view: 3 methods only (M3U link / M3U8 link /
  * local M3U file) as 2-line cards (icon + bold name + muted description),
- * form card on the right (38% / 62%), only «Ajouter la liste», then
- * «▶ Démo» + note. Loading = full overlay with spinner + counters.
+ * form card on the right (38% / 62%), only «Ajouter la liste».
+ * Loading = full loading page (v1.0.2, coach-approved mockup):
+ * official logo + gold → cyan bar + «Chargement de votre liste…» /
+ * «Veuillez patienter…» + counters; it stays until the import is
+ * fully verified (loaded == discovered) and then Live TV opens
+ * automatically — never on partial content.
  * No Stalker, no rail on this screen. First focus: M3U.
  *
  * Also used by Profile (add / edit): EXTRA_EDIT_SOURCE_ID edits an
@@ -62,6 +67,7 @@ class AddListActivity : FullScreenActivity() {
     private lateinit var loginOverlay: View
     private lateinit var overlayText: TextView
     private lateinit var overlayCounts: TextView
+    private lateinit var overlayProgress: ProgressBar
     private lateinit var addButton: Button
     private lateinit var methodsList: RecyclerView
 
@@ -96,6 +102,7 @@ class AddListActivity : FullScreenActivity() {
         loginOverlay = findViewById(R.id.loginOverlay)
         overlayText = findViewById(R.id.overlayText)
         overlayCounts = findViewById(R.id.overlayCounts)
+        overlayProgress = findViewById(R.id.overlayProgress)
         addButton = findViewById(R.id.btnAddList)
         methodsList = findViewById(R.id.methodsList)
 
@@ -119,28 +126,6 @@ class AddListActivity : FullScreenActivity() {
             pickM3uLauncher.launch("*/*")
         }
         addButton.setOnClickListener { submit() }
-        // Prototype «▶ Démo»: seeds the exact prototype demo dataset
-        // (2 profiles, 12 packages, 88 channels, 8 films, 8 series)
-        // and opens Live TV — no list needed.
-        findViewById<View>(R.id.btnDemo).setOnClickListener {
-            if (importing) return@setOnClickListener
-            importing = true
-            showLoadingOverlay(getString(R.string.ui_demo_loading))
-            lifecycleScope.launch(Dispatchers.IO) {
-                val counts = DemoData.seed(this@AddListActivity)
-                withContext(Dispatchers.Main) {
-                    importing = false
-                    hideLoadingOverlay()
-                    Toast.makeText(
-                        this@AddListActivity,
-                        getString(R.string.ui_demo_done, counts.first, counts.second, counts.third),
-                        Toast.LENGTH_LONG
-                    ).show()
-                    startActivity(Intent(this@AddListActivity, LiveTvActivity::class.java))
-                    finish()
-                }
-            }
-        }
 
         urlField.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -278,10 +263,14 @@ class AddListActivity : FullScreenActivity() {
         }
     }
 
-    /** Prototype #login-overlay: full overlay, spinner + text + counters. */
+    /** v1.0.2 loading page — the thin gold → cyan bar of the approved
+     *  mockup. Indeterminate while the total is unknown (fetching /
+     *  discovering), determinate once the discovered total is known. */
     private fun showLoadingOverlay(text: String) {
         overlayText.text = text
         overlayCounts.visibility = View.GONE
+        overlayProgress.isIndeterminate = true
+        overlayProgress.progress = 0
         loginOverlay.visibility = View.VISIBLE
     }
 
@@ -307,6 +296,11 @@ class AddListActivity : FullScreenActivity() {
                     overlayCounts.text = getString(R.string.import_discovering, p.scanned)
                 }
                 is SourceImporter.ImportProgress.Discovered -> {
+                    // Phase 1 done: the discovered total is known —
+                    // the bar becomes determinate (0 → total).
+                    overlayProgress.isIndeterminate = false
+                    overlayProgress.max = p.counts.itemsTotal.coerceAtLeast(1)
+                    overlayProgress.progress = 0
                     overlayCounts.visibility = View.VISIBLE
                     overlayCounts.text = getString(
                         R.string.ui_imported_counts,
@@ -314,10 +308,37 @@ class AddListActivity : FullScreenActivity() {
                     )
                 }
                 is SourceImporter.ImportProgress.Loading -> {
+                    overlayProgress.isIndeterminate = false
+                    overlayProgress.max = p.total.coerceAtLeast(1)
+                    overlayProgress.progress = p.loaded
                     overlayCounts.visibility = View.VISIBLE
                     overlayCounts.text = getString(R.string.import_loading, p.loaded, p.total)
                 }
                 is SourceImporter.ImportProgress.Done -> {
+                    // v1.0.2 verification gate (coach's order): the app
+                    // leaves the loading page ONLY when the load is
+                    // fully verified — loaded counts == discovered
+                    // counts (the importer verifies this inside one
+                    // Room transaction and rolls back on mismatch, so
+                    // Done normally always carries exactMatch=true).
+                    // A non-exact Done is treated as a failure: the
+                    // page hides, a clear error shows, and Live TV
+                    // never opens on partial content.
+                    if (!p.exactMatch) {
+                        importing = false
+                        hideLoadingOverlay()
+                        addButton.isEnabled = true
+                        addButton.setText(R.string.ui_retry)
+                        errorText.visibility = View.VISIBLE
+                        errorText.text = getString(
+                            R.string.ui_error_import,
+                            getString(R.string.ui_error_incomplete)
+                        )
+                        onFailed?.invoke()
+                        return@runOnUiThread
+                    }
+                    overlayProgress.isIndeterminate = false
+                    overlayProgress.progress = overlayProgress.max
                     importing = false
                     lifecycleScope.launch(Dispatchers.IO) {
                         if (edit != null && editUrl != null) {
@@ -447,16 +468,22 @@ class AddListActivity : FullScreenActivity() {
     }
 
     private fun importFinished(p: SourceImporter.ImportProgress.Done) {
-        if (p.loaded.itemsTotal == 0) {
-            // Defensive: a "successful" import with zero items must
-            // never open Live TV — stay here with a clear error.
+        // Reached only after the verification gate in
+        // handleImportProgress (exactMatch: loaded == discovered,
+        // read back from Room inside one transaction). A zero-item
+        // Done must still never open Live TV — stay with a clear error.
+        if (!p.exactMatch || p.loaded.itemsTotal == 0) {
             errorText.visibility = View.VISIBLE
             errorText.text = getString(
                 R.string.ui_error_import,
-                "Liste vide : aucune chaîne, aucun film, aucune série trouvée"
+                if (!p.exactMatch) getString(R.string.ui_error_incomplete)
+                else "Liste vide : aucune chaîne, aucun film, aucune série trouvée"
             )
             return
         }
+        // Verified complete: direct automatic passage to Live TV —
+        // no button, no extra wait, no manual step. The loading page
+        // hides on its own the moment verification completes.
         Toast.makeText(
             this,
             getString(
