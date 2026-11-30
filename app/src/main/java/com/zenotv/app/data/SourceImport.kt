@@ -264,7 +264,7 @@ object SourceImporter {
 
     /**
      * True when the peeked bytes are a RAW stream, not a playlist
-     * text (v1.0.3): a `video/*` Content-Type, or MPEG-TS sync
+     * text (v1.0.3): a video Content-Type, or MPEG-TS sync
      * bytes (0x47 at offsets 0, 188, 376). A text error page
      * ("Provider says: access denied…") is NOT a stream — it must
      * still fail with a clear message, never become a phantom
@@ -337,7 +337,7 @@ object SourceImporter {
      * CONTENT decides (see [importReader]): a body starting with
      * `#EXTM3U` is a list; HLS `#EXT-X-…` markers without channel
      * `#EXTINF` lines are a single media playlist; a raw stream
-     * body (MPEG-TS sync bytes or a `video/*` Content-Type, on
+     * body (MPEG-TS sync bytes or a video Content-Type, on
      * EITHER the M3U or the M3U8 path — bytes that can only be a
      * stream) is a single channel. A text body that is none of
      * those is a clear error, never a phantom channel.
@@ -372,8 +372,8 @@ object SourceImporter {
                     }
                 // Raw-stream sniff on the BYTES, before any text
                 // decoding: a raw .ts stream is binary, not playlist
-                // text. Runs on BOTH paths — TS bytes / video/*
-                // can only be a stream, never an error page.
+                // text. Runs on BOTH paths — TS bytes / a video
+                // Content-Type can only be a stream, never an error page.
                 val buffered = rawStream.buffered()
                 val forceSingle =
                     looksLikeRawStream(buffered, resp.header("Content-Type"))
@@ -474,27 +474,28 @@ object SourceImporter {
             entries = when {
                 parsed.mediaPlaylist -> listOf(singleChannelEntry(sourceRef))
                 parsed.entries.isEmpty() -> {
-                // A real failure: show a clear error and STOP here.
-                // Nothing is stored, no profile is left with zero
-                // items, and the UI never opens an empty Live TV.
-                // 884 case (coach's order 2026-11-30 11:25): the code
-                // + the server's own words are ALWAYS shown, so the
-                // coach sees what the server said. The snippet is
-                // UI-only and is never sent to ErrorReporter.
-                val msg = if (httpFailure != null) {
-                    val (code, snippet) = httpFailure
-                    if (snippet.isNotEmpty()) "HTTP $code — $snippet"
-                    else "HTTP $code — réponse vide du serveur"
-                } else if (parsed.malformedLines > 0) {
-                    "Liste illisible : ${parsed.malformedLines} entrée(s) sans adresse, " +
-                        "aucune chaîne trouvée"
-                } else {
-                    "Liste vide : aucune chaîne, aucun film, aucune série trouvée"
+                    // A real failure: show a clear error and STOP here.
+                    // Nothing is stored, no profile is left with zero
+                    // items, and the UI never opens an empty Live TV.
+                    // 884 case (coach's order 2026-11-30 11:25): the code
+                    // + the server's own words are ALWAYS shown, so the
+                    // coach sees what the server said. The snippet is
+                    // UI-only and is never sent to ErrorReporter.
+                    val msg = if (httpFailure != null) {
+                        val (code, snippet) = httpFailure
+                        if (snippet.isNotEmpty()) "HTTP $code — $snippet"
+                        else "HTTP $code — réponse vide du serveur"
+                    } else if (parsed.malformedLines > 0) {
+                        "Liste illisible : ${parsed.malformedLines} entrée(s) sans adresse, " +
+                            "aucune chaîne trouvée"
+                    } else {
+                        "Liste vide : aucune chaîne, aucun film, aucune série trouvée"
+                    }
+                    onProgress(ImportProgress.Failed(msg))
+                    return null
                 }
-                onProgress(ImportProgress.Failed(msg))
-                return null
+                else -> parsed.entries
             }
-            else -> parsed.entries
         }
         // Raw-stream path: nothing was parsed, zero malformed lines.
         val malformed = parsed?.malformedLines ?: 0
