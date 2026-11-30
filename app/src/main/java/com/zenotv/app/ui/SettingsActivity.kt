@@ -1,39 +1,26 @@
 package com.zenotv.app.ui
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import com.zenotv.app.Prefs
 import com.zenotv.app.R
-import com.zenotv.app.data.AppDatabase
-import com.zenotv.app.data.DeviceStorage
-import com.zenotv.app.data.ManagementRepository
-import com.zenotv.app.report.ErrorReporter
-import com.zenotv.app.update.UpdateChecker
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
- * Setting — UI_SPEC §3.12 (in order): engine (4 choices) / language /
- * DNS / current list / parental code / provider packages / overscan /
- * remote guide / self-test / reset lists / check updates / storage &
- * backup / error reports (ON by default) / report a problem.
+ * Setting — prototype: EXACTLY 8 groups, in this order:
+ * Moteur de lecture / DNS / Langue / Liste actuelle / Code parental /
+ * Paquets du fournisseur / Ajuster l'écran / Télécommande & diagnostic.
+ * No Reset / Update / Storage / Backup / Error-reporting / Report-a-
+ * problem / About groups — those functions stay in code, they are just
+ * not surfaced here (the prototype has none).
  * First focus: the active engine button. G opens the remote guide.
  * Back returns to the previous screen.
  *
@@ -44,12 +31,6 @@ import kotlinx.coroutines.withContext
  * PlayerController reads.
  */
 class SettingsActivity : FullScreenActivity() {
-
-    private val allFilesSettingsLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        refreshStorageSection()
-    }
 
     private lateinit var engineButtons: Map<String, Button>
 
@@ -70,6 +51,19 @@ class SettingsActivity : FullScreenActivity() {
         engineButtons[UiPrefs.ENGINE_VLC]?.setOnClickListener { setEngine(UiPrefs.ENGINE_VLC) }
         engineButtons[UiPrefs.ENGINE_MPV]?.setOnClickListener { setEngine(UiPrefs.ENGINE_MPV) }
 
+        // DNS: Cloudflare (default) / Google — never the network DNS.
+        val dnsButtons = mapOf(
+            "cloudflare" to findViewById<Button>(R.id.btnDnsCloudflare),
+            "google" to findViewById<Button>(R.id.btnDnsGoogle)
+        )
+        refreshDnsButtons(dnsButtons)
+        for ((provider, btn) in dnsButtons) {
+            btn.setOnClickListener {
+                Prefs.dnsProvider = provider
+                refreshDnsButtons(dnsButtons)
+            }
+        }
+
         // Language (FR default, AR RTL / EN LTR).
         val langButtons = mapOf(
             UiPrefs.LANG_FR to findViewById<Button>(R.id.btnLangFr),
@@ -86,19 +80,6 @@ class SettingsActivity : FullScreenActivity() {
             }
         }
 
-        // DNS: Cloudflare (default) / Google — never the network DNS.
-        val dnsButtons = mapOf(
-            "cloudflare" to findViewById<Button>(R.id.btnDnsCloudflare),
-            "google" to findViewById<Button>(R.id.btnDnsGoogle)
-        )
-        refreshDnsButtons(dnsButtons)
-        for ((provider, btn) in dnsButtons) {
-            btn.setOnClickListener {
-                Prefs.dnsProvider = provider
-                refreshDnsButtons(dnsButtons)
-            }
-        }
-
         // Current list + change list.
         refreshCurrentList()
         findViewById<View>(R.id.btnChangeList).setOnClickListener {
@@ -106,15 +87,21 @@ class SettingsActivity : FullScreenActivity() {
         }
 
         // Parental code (kept when disabled, same code on re-enable).
+        // Prototype: inline 4-digit field + «Définir le code» + switch
+        // + status («Aucun code défini» / «Code défini»).
         val parentalSwitch = findViewById<Switch>(R.id.switchParental)
         parentalSwitch.isChecked = UiPrefs.parentalEnabled
-        refreshParentalButton()
-        findViewById<View>(R.id.btnParentalCode).setOnClickListener {
-            Dialogs.showPinDialog(this) { code ->
-                UiPrefs.parentalCode = code
-                Toast.makeText(this, R.string.ui_pin_set, Toast.LENGTH_SHORT).show()
-                refreshParentalButton()
+        refreshParentalStatus()
+        findViewById<Button>(R.id.btnParentalCode).setOnClickListener {
+            val code = findViewById<EditText>(R.id.parentalCodeInput).text
+                .toString().trim()
+            if (code.length != 4 || code.any { !it.isDigit() }) {
+                Toast.makeText(this, R.string.ui_manage_no_code, Toast.LENGTH_LONG).show()
+                return@setOnClickListener
             }
+            UiPrefs.parentalCode = code
+            Toast.makeText(this, R.string.ui_pin_set, Toast.LENGTH_SHORT).show()
+            refreshParentalStatus()
         }
         parentalSwitch.setOnCheckedChangeListener { _, checked ->
             if (checked && UiPrefs.parentalCode.isEmpty()) {
@@ -132,7 +119,7 @@ class SettingsActivity : FullScreenActivity() {
             UiPrefs.newPackagesVisible = checked
         }
 
-        // Overscan (0 / 2.5 / 5 %).
+        // Overscan (Aucune / 2,5 % / 5 %).
         val overscanButtons = mapOf(
             0f to findViewById<Button>(R.id.btnOverscan0),
             2.5f to findViewById<Button>(R.id.btnOverscan25),
@@ -153,94 +140,6 @@ class SettingsActivity : FullScreenActivity() {
         findViewById<View>(R.id.btnSelfTest).setOnClickListener {
             startActivity(Intent(this, SelfTestActivity::class.java))
         }
-        findViewById<View>(R.id.btnResetLists).setOnClickListener {
-            Dialogs.confirmDelete(
-                this,
-                getString(R.string.ui_settings_reset_lists),
-                getString(R.string.ui_settings_reset_confirm)
-            ) {
-                ManageStore.resetAll(this)
-                // The Room management columns (§41) are the second
-                // store — reset them too, so no store survives.
-                lifecycleScope.launch(Dispatchers.IO) {
-                    ManagementRepository(
-                        AppDatabase.get(this@SettingsActivity)
-                    ).resetLists()
-                }
-                Toast.makeText(this, R.string.ui_settings_reset_done, Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        findViewById<TextView>(R.id.versionText).text =
-            getString(R.string.ui_settings_version, UpdateChecker.currentVersion(this))
-        findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener { btn ->
-            btn.isEnabled = false
-            lifecycleScope.launch {
-                try {
-                    val current = UpdateChecker.currentVersion(this@SettingsActivity)
-                    val info = UpdateChecker.check(current)
-                    if (info == null) {
-                        Toast.makeText(
-                            this@SettingsActivity, R.string.update_none,
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        return@launch
-                    }
-                    showUpdateAvailableDialog(info)
-                } finally {
-                    btn.isEnabled = true
-                }
-            }
-        }
-
-        refreshStorageSection()
-        findViewById<Button>(R.id.btnBackupNow).setOnClickListener {
-            lifecycleScope.launch(Dispatchers.IO) {
-                val file = DeviceStorage.backupDatabase(this@SettingsActivity)
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        this@SettingsActivity,
-                        if (file != null) {
-                            getString(R.string.storage_backup_done, file.name)
-                        } else {
-                            getString(R.string.storage_backup_failed)
-                        },
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        }
-        findViewById<Button>(R.id.btnAllFilesAccess).setOnClickListener {
-            try {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
-                ).apply { data = Uri.parse("package:$packageName") }
-                allFilesSettingsLauncher.launch(intent)
-            } catch (_: Exception) {
-                Toast.makeText(
-                    this, R.string.storage_all_files_granted, Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-
-        // Error reports (ON by default).
-        val errorSwitch = findViewById<Switch>(R.id.switchErrorReporting)
-        errorSwitch.isChecked = Prefs.errorReporting
-        errorSwitch.setOnCheckedChangeListener { _, checked ->
-            Prefs.errorReporting = checked
-        }
-
-        // Report a problem.
-        findViewById<Button>(R.id.btnSendReport).setOnClickListener {
-            val text = findViewById<EditText>(R.id.editReport).text.toString().trim()
-            if (text.isEmpty()) {
-                deadButtonToast()
-                return@setOnClickListener
-            }
-            ErrorReporter.report(this, "user-report", text)
-            Toast.makeText(this, R.string.ui_settings_report_sent, Toast.LENGTH_SHORT).show()
-            findViewById<EditText>(R.id.editReport).setText("")
-        }
     }
 
     override fun firstFocusableView(): View =
@@ -249,7 +148,7 @@ class SettingsActivity : FullScreenActivity() {
     override fun onResume() {
         super.onResume()
         refreshCurrentList()
-        refreshStorageSection()
+        refreshParentalStatus()
         firstFocusableView().post { firstFocusableView().requestFocus() }
     }
 
@@ -300,122 +199,29 @@ class SettingsActivity : FullScreenActivity() {
         }
     }
 
-    private fun refreshParentalButton() {
-        findViewById<Button>(R.id.btnParentalCode).setText(
-            if (UiPrefs.parentalCode.isEmpty()) R.string.ui_parental_set
-            else R.string.ui_parental_change
+    private fun refreshParentalStatus() {
+        findViewById<TextView>(R.id.parentalStatus).setText(
+            if (UiPrefs.parentalCode.isEmpty()) R.string.ui_parental_no_code
+            else R.string.ui_parental_code_set
         )
     }
 
     private fun refreshCurrentList() {
         lifecycleScope.launch {
             val sources = ContentStore.enabledSources(this@SettingsActivity)
+            // The prototype shows «Ma liste · Démo» — the demo list
+            // name. The app's demo seeds the two prototype profiles;
+            // show the first enabled source, with the « · Démo» tag
+            // while the demo dataset is active.
             findViewById<TextView>(R.id.currentListText).text =
                 if (sources.isEmpty()) getString(R.string.ui_no_list_yet)
-                else sources.joinToString("\n") { s ->
-                    "${s.name} — ${s.channelCount} ch · ${s.filmCount} f · ${s.seriesCount} s"
+                else if (DemoData.isSeeded(this@SettingsActivity)) {
+                    "${sources.first().name} · Démo"
+                } else {
+                    sources.joinToString("\n") { s ->
+                        "${s.name} — ${s.channelCount} ch · ${s.filmCount} f · ${s.seriesCount} s"
+                    }
                 }
         }
-    }
-
-    private fun refreshStorageSection() {
-        findViewById<TextView>(R.id.storagePathText).text =
-            getString(R.string.storage_folder, DeviceStorage.root(this).absolutePath)
-        findViewById<Button>(R.id.btnAllFilesAccess).visibility =
-            if (DeviceStorage.hasAllFilesAccess(this)) View.GONE else View.VISIBLE
-    }
-
-    // --- in-app update (UpdateChecker): "Nouvelle mise à jour" dialog
-    // then a progress dialog; both at an explicit 90% width (Zeno
-    // Play v1.0.15 lesson — a bare Dialog measures ~0 wide on a 720px
-    // phone). Cancel calls UpdateChecker.cancelDownload().
-    // ------------------------------------------------------------------
-    private fun showUpdateAvailableDialog(info: UpdateChecker.UpdateInfo) {
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.ui_update_title)
-            .setMessage(
-                getString(
-                    R.string.ui_update_message,
-                    info.versionName, formatUpdateSize(info.size)
-                )
-            )
-            .setPositiveButton(R.string.update_download) { _, _ ->
-                startUpdateDownload(info)
-            }
-            .setNegativeButton(R.string.update_later, null)
-            .create()
-        dialog.show()
-        setDialogWidth90(dialog)
-    }
-
-    private fun startUpdateDownload(info: UpdateChecker.UpdateInfo) {
-        val progressBar = ProgressBar(
-            this, null, android.R.attr.progressBarStyleHorizontal
-        ).apply {
-            max = 100
-            progress = 0
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        val percentText = TextView(this).apply {
-            text = "0%"
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 12, 0, 0)
-        }
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 32, 48, 8)
-            addView(progressBar)
-            addView(percentText)
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.ui_update_downloading)
-            .setView(layout)
-            .setCancelable(false)
-            .setNegativeButton(R.string.cancel) { _, _ ->
-                UpdateChecker.cancelDownload()
-            }
-            .create()
-        dialog.show()
-        setDialogWidth90(dialog)
-        lifecycleScope.launch {
-            // onProgress runs on the download (IO) thread — post UI
-            // updates back to the main thread.
-            val file = UpdateChecker.download(this@SettingsActivity, info.apkUrl) { pct ->
-                progressBar.post {
-                    progressBar.progress = pct
-                    percentText.text = "$pct%"
-                }
-            }
-            if (dialog.isShowing) dialog.dismiss()
-            when {
-                file != null -> UpdateChecker.install(this@SettingsActivity, file)
-                UpdateChecker.downloadCancelled -> Toast.makeText(
-                    this@SettingsActivity, R.string.ui_update_cancelled,
-                    Toast.LENGTH_SHORT
-                ).show()
-                else -> Toast.makeText(
-                    this@SettingsActivity, R.string.update_download_failed,
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-    }
-
-    /** v1.0.15 lesson: explicit 90% of the screen width. */
-    private fun setDialogWidth90(dialog: AlertDialog) {
-        dialog.window?.let { window ->
-            val width = (resources.displayMetrics.widthPixels * 0.9).toInt()
-            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-    }
-
-    private fun formatUpdateSize(bytes: Long): String = when {
-        bytes >= 1_048_576L -> "%.1f Mo".format(bytes / 1_048_576.0)
-        bytes >= 1024L -> "%d Ko".format(bytes / 1024)
-        bytes > 0L -> "%d o".format(bytes)
-        else -> "?"
     }
 }

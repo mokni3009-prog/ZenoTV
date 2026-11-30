@@ -86,27 +86,9 @@ jobs:
           name: zeno-tv-release-apks
           path: app/build/outputs/apk/release/*.apk
 
-      - name: Publish release
-        # v1.0.0: publish ONLY the universal APK (arm64-v8a + armeabi-v7a
-        # in one file) so the same download works on every phone, tablet
-        # and TV box. The per-ABI splits stay as CI artifacts.
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.0
-          name: Zeno TV v1.0.0
-          body: |
-            Zeno TV v1.0.0 — first release (base skeleton).
-
-            Base structure copied from the Zeno Player project and
-            renamed (package com.zenotv.app), with the Zeno TV icon,
-            latest stable libraries (Kotlin 2.4.21, AGP 9.5.1,
-            Media3 1.11.1, Room 2.8.5, OkHttp 5.5.1, libVLC 3.7.8),
-            minSdk 23 (Android 6.0), targetSdk 36.
-
-            Sources: m3u link / m3u8 link / local m3u file. No Xtream,
-            no Stalker, no EPG.
-
-            Universal APK: arm64-v8a + armeabi-v7a in one file — the
-            same APK installs on phones, tablets, Android TV boxes and
-            Smart TVs.
-          files: app/build/outputs/apk/release/*-universal.apk
+      # NO GitHub Release for v1.0.1 (coach's order 2026-11-30): this run
+      # builds the signed release APK ONLY. The APK is delivered as the
+      # CI artifact above (zeno-tv-release-apks) as a file — no tag, no
+      # Release page. The "Publish release" step was removed for this
+      # build; restore it (with the new tag_name) only when the coach
+      # approves publishing a Release.

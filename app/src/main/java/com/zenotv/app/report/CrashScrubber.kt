@@ -16,12 +16,23 @@ package com.zenotv.app.report
  *
  * Two layers, both mandatory:
  *  1. [scrub] redacts every match (URL, MAC, IP, file path, credential
- *     parameter, m3u token, bare domain) with "[redacted]".
+ *     parameter, m3u token, bare domain, e-mail, Xtream path segments)
+ *     with "[redacted]".
  *  2. [isClean] re-scans the scrubbed text: if ANY user-data pattern
  *     is still present, the report is REJECTED and never sent
  *     ([scrubAndVerify] returns null). A report that cannot be cleaned
  *     is dropped — the local log file keeps the full trace on the
  *     device, so nothing is lost for on-device debugging.
+ *
+ * HONEST LIMIT (2026-11-30): a regex cannot recognise an arbitrary
+ * playlist / channel / movie name ("My Playlist") — no pattern
+ * matches it. That kind of user text is kept out AT THE SOURCE:
+ * report builders ([ErrorReporter.buildPayload]) only ever put
+ * platform exception types/messages and technical extras in a
+ * payload, never a playlist, channel, title or file name. The
+ * scrubber is the second line of defence for everything that CAN
+ * be recognised by pattern; it is not a licence to put user text
+ * in a report.
  *
  * What MAY be sent (only): generic technical information — app
  * version, device model, Android version, exception type and the
@@ -55,14 +66,41 @@ object CrashScrubber {
         "(?i)\\b(?:https?|rtsp|rtsps|rtmp|rtmps|mms|mmsh|ftp|sftp|file|content|smb|nfs|webdav|dav)://[^\\s\"'<>]+"
     )
 
-    /** Bare domain (host without a scheme), e.g. playlist.example.net:8080/x. */
+    /** Bare domain (host without a scheme), e.g. playlist.example.net:8080/x.
+     *  Swallows an optional :port and /path too, so a bare host never
+     *  leaves ":8080/live/user/pass/123.ts" behind (2026-11-30: that
+     *  remainder used to survive and leak credentials-as-path).
+     *  The "(?!\\.[A-Za-z])" guard keeps Java/Kotlin package prefixes
+     *  readable: "com.zenotv.app.ui.LiveTvActivity", "java.net.URL"
+     *  and "org.json.JSONObject" are NOT domains (2026-11-30: the old
+     *  pattern redacted them to "[redacted].ui.LiveTvActivity"). */
     private val BARE_DOMAIN = Regex(
-        "(?<![\\w.])[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.$TLD\\b(?![\\w.])"
+        "(?<![\\w.])[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.$TLD\\b(?!\\.[A-Za-z])(?::\\d+)?(?:/[^\\s\"'<>]*)?"
     )
 
     /** MAC address, colon or dash separated. */
     private val MAC = Regex(
         "(?i)\\b(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2}\\b"
+    )
+
+    /** MAC address without separators (12 hex chars, e.g. A1B2C3D4E5F6).
+     *  A longer hex run (commit hash, "0x…" address) has no word
+     *  boundary inside it, so it does not match — only a standalone
+     *  12-hex word is redacted. */
+    private val MAC_FLAT = Regex(
+        "(?i)\\b[0-9A-F]{12}\\b"
+    )
+
+    /** E-mail address. */
+    private val EMAIL = Regex(
+        "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"
+    )
+
+    /** Xtream-style credential path segments without a host, e.g.
+     *  "/live/user/pass/123.ts" (the host itself is caught by [URL]
+     *  or [BARE_DOMAIN]; this catches the host-less remainder). */
+    private val XTREAM_PATH = Regex(
+        "(?i)/(live|movie|series|timeshift)/[^\\s\"'<>]+"
     )
 
     /** IPv4 address. */
@@ -83,13 +121,24 @@ object CrashScrubber {
     /** Any token ending in .m3u / .m3u8 (even without a scheme). */
     private val M3U_TOKEN = Regex("(?i)\\b\\S+\\.m3u8?\\b")
 
-    /** Credential query parameters (Xtream-style login, tokens, keys). */
+    /** Credential query parameters (Xtream-style login, tokens, keys).
+     *  The leading "\\b" matters: without it "pass=" also matched
+     *  inside "bypass=" and "code=" inside "errorCode=" (2026-11-30).
+     *  Extra keys (auth/session/sid/pin/secret/bearer/device-id/mac
+     *  and *-token forms) — any of them can carry user data. */
     private val CREDENTIAL_PARAM = Regex(
-        "(?i)(username|password|user|pass|passwd|token|api[_-]?key|access[_-]?key)=[^&\\s\"'<>]*"
+        "(?i)\\b(username|password|user|pass|passwd|token|api[_-]?key|access[_-]?key|api[_-]?token|access[_-]?token|refresh[_-]?token|auth|session|sid|pin|secret|bearer|device[_-]?id|mac)=[^&\\s\"'<>]*"
     )
 
-    /** The scrub patterns, in application order. */
-    private val PATTERNS = listOf(URL, M3U_TOKEN, MAC, IPV4, IPV6, FILE_PATH, CREDENTIAL_PARAM, BARE_DOMAIN)
+    /** The scrub patterns, in application order. E-mail runs before
+     *  the bare-domain pass (otherwise "user@mail.com" would leave
+     *  "user@[redacted]"); the bare-domain pass runs before the
+     *  Xtream-path pass so "host:port/live/user/pass/x.ts" becomes
+     *  ONE "[redacted]" instead of two. */
+    private val PATTERNS = listOf(
+        URL, M3U_TOKEN, MAC, MAC_FLAT, IPV4, IPV6, FILE_PATH,
+        CREDENTIAL_PARAM, EMAIL, BARE_DOMAIN, XTREAM_PATH
+    )
 
     /** True if the raw text contains ANY user-data pattern. */
     fun containsUserData(text: String): Boolean {

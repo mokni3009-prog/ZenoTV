@@ -3,25 +3,32 @@ package com.zenotv.app.ui
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Intent
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.KeyEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.ImageView
-import android.widget.ProgressBar
+import android.widget.TextView
 import androidx.lifecycle.lifecycleScope
 import com.zenotv.app.R
 import kotlinx.coroutines.launch
 
 /**
- * Splash — UI_SPEC §3.1: 1.5 s, official clean logo (zeno_tv_logo),
- * "Zeno TV", the three promises in French, loading bar. Shown on
- * EVERY reopen. Any tap / key skips; + / - adjust the volume ±5 even
- * here. Then Add list (no saved list) or Live TV (saved lists exist).
- * No focus on this screen.
+ * Splash — prototype: 1.5 s, official clean logo (zeno_tv_logo — the app
+ * name is INSIDE the logo image, no text under it), the three promises
+ * in pills with a gradient "•" (no ✦ symbol), loading bar (300px track,
+ * 40% gradient thumb sliding 1.5 s), logo pulse scale 1 -> 1.035 +
+ * brightness 1.18 (1.6 s). Shown on EVERY reopen. Any tap / key skips;
+ * + / - adjust the volume ±5 even here. Then Add list (no saved list)
+ * or Live TV (saved lists exist). No focus on this screen.
  */
 class SplashActivity : FullScreenActivity() {
 
@@ -38,16 +45,37 @@ class SplashActivity : FullScreenActivity() {
     private val goNext = Runnable { navigate() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The launcher theme (Theme.ZenoTv.Splash, set in the manifest)
+        // only provides the starting window — logo from the first frame.
+        // Switch back to the normal theme BEFORE super.onCreate, so the
+        // layout inflates with Theme.ZenoTv (otherwise the splash
+        // windowBackground would stay the activity background).
+        setTheme(R.style.Theme_ZenoTv)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_splash)
 
         val logo = findViewById<ImageView>(R.id.splashLogo)
         startLogoAnimation(logo)
-        val progress = findViewById<ProgressBar>(R.id.splashProgress)
-        ValueAnimator.ofInt(0, 100).apply {
+        // Sliding gradient thumb: 120dp thumb in a 300dp track -> 180dp travel.
+        val thumb = findViewById<View>(R.id.splashBarThumb)
+        val travel = UiTheme.dp(this, 180)
+        ValueAnimator.ofFloat(0f, travel.toFloat()).apply {
             duration = SPLASH_DURATION_MS
-            addUpdateListener { progress.progress = it.animatedValue as Int }
+            addUpdateListener { thumb.translationX = it.animatedValue as Float }
             start()
+        }
+        // Promise pills: gradient "•" (gold here — the closest span to the
+        // prototype's 4-stop gradient bullet) + white text.
+        for (id in listOf(R.id.splashPromise1, R.id.splashPromise2, R.id.splashPromise3)) {
+            findViewById<TextView>(id)?.let { tv ->
+                val text = tv.text.toString()
+                val sp = SpannableString("• $text")
+                sp.setSpan(
+                    ForegroundColorSpan(UiTheme.goldInt), 0, 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                tv.text = sp
+            }
         }
 
         findViewById<View>(R.id.splashRoot).setOnClickListener { navigate() }
@@ -66,10 +94,16 @@ class SplashActivity : FullScreenActivity() {
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
         }
-        val shine = ObjectAnimator.ofFloat(logo, "alpha", 1f, 0.85f, 1f).apply {
+        val matrix = ColorMatrix()
+        val shine = ValueAnimator.ofFloat(1f, 1.18f, 1f).apply {
             duration = 1600
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                val b = it.animatedValue as Float
+                matrix.setScale(b, b, b, 1f)
+                logo.colorFilter = ColorMatrixColorFilter(matrix)
+            }
         }
         pulseX.start()
         pulseY.start()

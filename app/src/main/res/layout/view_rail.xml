@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Side rail — UI_SPEC §2: 6 items in order (Live TV / Movies / Séries /
-     Favori / Setting / Profile), vertically centred, NO logo, NO profile
-     name at the bottom. Expanded 160dp, collapsed 62dp (icons only).
+<!-- Side rail — prototype .rail: 6 items in order (Live TV / Movies /
+     Séries / Favori / Setting / Profile), vertically centred, NO logo,
+     NO profile name. Expanded 168dp, collapsed 62dp (icons only).
+     Items: min-height 2.7rem (44dp), padding .55rem .6rem, radius 11px,
+     gap .3rem. Labels: gradient text (applied in code via PosterArt).
      Active item = gradient fill + dark text + glow (applied in code). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/railRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#071026"
+    android:background="@drawable/bg_rail"
     android:gravity="center_vertical"
     android:orientation="vertical"
     android:paddingTop="8dp"
@@ -16,14 +18,14 @@
     <LinearLayout
         android:id="@+id/railLive"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="4dp"
+        android:layout_height="44dp"
+        android:layout_marginTop="5dp"
+        android:layout_marginBottom="5dp"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
+        android:paddingStart="10dp"
         android:paddingEnd="8dp">
 
         <ImageView
@@ -37,7 +39,7 @@
             android:id="@+id/railLiveLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:text="@string/ui_rail_live"
             android:textColor="#ecf3ff"
             android:textSize="15sp"
@@ -47,14 +49,14 @@
     <LinearLayout
         android:id="@+id/railMovies"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="4dp"
+        android:layout_height="44dp"
+        android:layout_marginTop="5dp"
+        android:layout_marginBottom="5dp"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
+        android:paddingStart="10dp"
         android:paddingEnd="8dp">
 
         <ImageView
@@ -68,7 +70,7 @@
             android:id="@+id/railMoviesLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:text="@string/ui_rail_movies"
             android:textColor="#ecf3ff"
             android:textSize="15sp"
@@ -78,14 +80,14 @@
     <LinearLayout
         android:id="@+id/railSeries"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="4dp"
+        android:layout_height="44dp"
+        android:layout_marginTop="5dp"
+        android:layout_marginBottom="5dp"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
+        android:paddingStart="10dp"
         android:paddingEnd="8dp">
 
         <ImageView
@@ -99,7 +101,7 @@
             android:id="@+id/railSeriesLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:text="@string/ui_rail_series"
             android:textColor="#ecf3ff"
             android:textSize="15sp"
@@ -109,14 +111,14 @@
     <LinearLayout
         android:id="@+id/railFavori"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="4dp"
+        android:layout_height="44dp"
+        android:layout_marginTop="5dp"
+        android:layout_marginBottom="5dp"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
+        android:paddingStart="10dp"
         android:paddingEnd="8dp">
 
         <ImageView
@@ -130,7 +132,7 @@
             android:id="@+id/railFavoriLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:text="@string/ui_rail_favori"
             android:textColor="#ecf3ff"
             android:textSize="15sp"
@@ -140,14 +142,14 @@
     <LinearLayout
         android:id="@+id/railSetting"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="4dp"
+        android:layout_height="44dp"
+        android:layout_marginTop="5dp"
+        android:layout_marginBottom="5dp"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
+        android:paddingStart="10dp"
         android:paddingEnd="8dp">
 
         <ImageView
@@ -161,7 +163,7 @@
             android:id="@+id/railSettingLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:text="@string/ui_rail_setting"
             android:textColor="#ecf3ff"
             android:textSize="15sp"
@@ -171,14 +173,14 @@
     <LinearLayout
         android:id="@+id/railProfile"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="4dp"
+        android:layout_height="44dp"
+        android:layout_marginTop="5dp"
+        android:layout_marginBottom="5dp"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
+        android:paddingStart="10dp"
         android:paddingEnd="8dp">
 
         <ImageView
@@ -192,7 +194,7 @@
             android:id="@+id/railProfileLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:text="@string/ui_rail_profile"
             android:textColor="#ecf3ff"
             android:textSize="15sp"

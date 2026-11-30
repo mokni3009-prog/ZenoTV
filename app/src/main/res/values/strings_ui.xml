@@ -24,7 +24,7 @@
     <string name="ui_not_available_here">Non disponible ici</string>
     <string name="ui_mic_not_available">Recherche vocale non disponible ici</string>
 
-    <!-- Add list (3 methods only — no Stalker, no demo) -->
+    <!-- Add list (3 methods only — no Stalker; Démo = prototype demo data) -->
     <string name="ui_add_list_title">Ajouter une liste</string>
     <string name="ui_add_list_desc">Choisissez la méthode de connexion à votre liste.</string>
     <string name="ui_method_m3u">Lien M3U</string>
@@ -39,6 +39,10 @@
     <string name="ui_url_m3u8">Adresse du flux (M3U8)</string>
     <string name="ui_paste">Coller</string>
     <string name="ui_add_list_btn">Ajouter la liste</string>
+    <string name="ui_demo_btn">▶ Démo</string>
+    <string name="ui_demo_note">Contenu de démonstration, sans aucune liste.</string>
+    <string name="ui_demo_loading">Chargement de la démo…</string>
+    <string name="ui_demo_done">Démo chargée : %1$d chaînes · %2$d films · %3$d séries</string>
     <string name="ui_load_btn">Charger</string>
     <string name="ui_choose_file">Choisir un fichier .m3u</string>
     <string name="ui_file_note">Le fichier est lu depuis la mémoire de l\'appareil, rien n\'est envoyé.</string>
@@ -61,11 +65,30 @@
     <string name="ui_channel_not_found">Chaîne introuvable</string>
     <string name="ui_no_prev_channel">Aucune chaîne précédente.</string>
     <string name="ui_no_content">Aucun contenu disponible.</string>
+    <string name="ui_preview_loading">Chargement…</string>
+    <string name="ui_preview_no_stream">Aucun flux pour cette chaîne</string>
 
     <!-- Movies / Séries -->
     <string name="ui_position">%1$d / %2$d</string>
     <string name="ui_details">Détails</string>
     <string name="ui_play">Lecture</string>
+    <string name="ui_play_film">Lecture du film</string>
+    <string name="ui_play_episode">Lecture épisode %1$d</string>
+    <string name="ui_casting">Casting</string>
+    <string name="ui_cast_role_1">Rôle principal</string>
+    <string name="ui_cast_role_2">Rôle secondaire</string>
+    <string name="ui_cast_role_3">Antagoniste</string>
+    <string name="ui_cast_role_4">Personnage clé</string>
+    <string name="ui_cast_role_5">Voix</string>
+    <string name="ui_cast_role_6">Caméo</string>
+    <string name="ui_fact_director">RÉALISATEUR</string>
+    <string name="ui_fact_year">ANNÉE</string>
+    <string name="ui_fact_duration">DURÉE</string>
+    <string name="ui_fact_genre">GENRE</string>
+    <string name="ui_fact_rating">NOTE</string>
+    <string name="ui_fact_seasons">SAISONS</string>
+    <string name="ui_fact_episodes">ÉPISODES</string>
+    <string name="ui_fact_quality">QUALITÉ</string>
     <string name="ui_favorite">Favori</string>
     <string name="ui_director">Réalisateur</string>
     <string name="ui_cast">Acteurs</string>
@@ -80,6 +103,7 @@
     <string name="ui_added_fav">Ajouté aux favoris</string>
     <string name="ui_removed_fav">Retiré des favoris</string>
     <string name="ui_episode">Épisode %1$d</string>
+    <string name="ui_min">min</string>
     <string name="ui_duration_unknown">Durée inconnue</string>
 
     <!-- Favorites -->
@@ -132,22 +156,30 @@
     <string name="ui_lang_en">English</string>
     <string name="ui_settings_dns">DNS</string>
     <string name="ui_settings_dns_desc">Serveur DNS utilisé pour résoudre les adresses des flux.</string>
-    <string name="ui_dns_cloudflare">Cloudflare (1.1.1.1)</string>
-    <string name="ui_dns_google">Google (8.8.8.8)</string>
+    <string name="ui_dns_cloudflare">Cloudflare (par défaut)</string>
+    <string name="ui_dns_google">Google</string>
     <string name="ui_dns_note_vlc">Le moteur VLC utilise le DNS du système.</string>
     <string name="ui_settings_current_list">Liste actuelle</string>
     <string name="ui_settings_change_list">Changer de liste</string>
     <string name="ui_settings_parental">Code parental</string>
-    <string name="ui_settings_parental_desc">Code à 4 chiffres pour verrouiller les paquets. Le code reste enregistré même si le verrouillage est désactivé.</string>
+    <string name="ui_settings_parental_desc">Un seul code à 4 chiffres verrouille tous les paquets protégés (appui long sur un paquet → « Verrouiller le paquet »). Le code reste enregistré quand le contrôle parental est désactivé : à la réactivation, c\'est le même code.</string>
     <string name="ui_parental_set">Définir le code</string>
     <string name="ui_parental_change">Changer le code</string>
     <string name="ui_parental_enable">Activer le code parental</string>
+    <string name="ui_parental_no_code">Aucun code défini</string>
+    <string name="ui_parental_code_set">Code défini</string>
     <string name="ui_settings_provider_packages">Paquets du fournisseur</string>
-    <string name="ui_settings_provider_packages_desc">Les nouveaux paquets du fournisseur apparaissent en dernier et restent visibles.</string>
+    <string name="ui_settings_provider_packages_desc">Quand le fournisseur ajoute de nouveaux paquets, ils apparaissent à la fin de la liste.</string>
+    <string name="ui_settings_provider_packages_label">Les nouveaux paquets du fournisseur restent visibles</string>
     <string name="ui_settings_overscan">Ajuster l\'écran</string>
-    <string name="ui_settings_overscan_desc">Marges de sécurité pour les téléviseurs qui rognent les bords.</string>
+    <string name="ui_settings_overscan_desc">Marges de sécurité (overscan) appliquées à l\'interface pour les téléviseurs qui rognent les bords de l\'image.</string>
+    <string name="ui_overscan_none">Aucune</string>
+    <string name="ui_settings_remote_diag">Télécommande &amp; diagnostic</string>
+    <string name="ui_settings_remote_diag_desc">Le guide de la télécommande explique chaque touche, écran par écran. Le test automatique vérifie l\'application.</string>
     <string name="ui_settings_remote_guide">Guide de la télécommande</string>
+    <string name="ui_settings_remote_guide_btn">🎮 Guide de la télécommande</string>
     <string name="ui_settings_selftest">Autotest</string>
+    <string name="ui_settings_selftest_btn">✓ Test automatique</string>
     <string name="ui_settings_reset_lists">Réinitialiser les listes</string>
     <string name="ui_settings_reset_confirm">Revenir à la disposition d\'origine des listes ? Toutes les modifications (masquage, ordre, verrouillage) seront annulées.</string>
     <string name="ui_settings_reset_done">Listes réinitialisées.</string>
@@ -191,7 +223,18 @@
     <string name="ui_manage_lock">Verrouiller</string>
     <string name="ui_manage_unlock">Déverrouiller</string>
     <string name="ui_manage_show_hidden">Afficher les masqués</string>
+    <string name="ui_manage_hide_packages">Masquer les paquets</string>
+    <string name="ui_manage_reorder_packages">Réorganiser les paquets</string>
+    <string name="ui_manage_lock_package">Verrouiller le paquet</string>
+    <string name="ui_manage_show_hidden_packages">Afficher les paquets masqués</string>
+    <string name="ui_manage_hide_channel">Masquer la chaîne</string>
+    <string name="ui_manage_reorder_channels">Réorganiser les chaînes</string>
+    <string name="ui_manage_show_hidden_channels">Afficher les chaînes masquées</string>
     <string name="ui_manage_add_package">Ajouter un paquet</string>
+    <string name="ui_manage_new_list">＋ Nouvelle liste</string>
+    <string name="ui_manage_package_subtitle">Paquet · %1$d chaînes</string>
+    <string name="ui_manage_vod_subtitle">Paquet · %1$d titres</string>
+    <string name="ui_manage_channel_subtitle">Chaîne · %1$s</string>
     <string name="ui_manage_delete_package">Supprimer le paquet</string>
     <string name="ui_manage_move">Déplacer vers un autre paquet</string>
     <string name="ui_manage_select_all">Tout sélectionner</string>
@@ -205,6 +248,21 @@
 
     <!-- Player -->
     <string name="ui_player_speed">Vitesse</string>
+    <string name="ui_player_speed_btn">Vitesse · %1$s</string>
+    <string name="ui_player_minus10">−10 s</string>
+    <string name="ui_player_plus10">+10 s</string>
+    <string name="ui_player_volume_btn">Volume</string>
+    <string name="ui_player_subs_btn">Sous-titres</string>
+    <string name="ui_player_audio_btn">Audio</string>
+    <string name="ui_player_fav_btn">Favori</string>
+    <string name="ui_player_quality_btn">Qualité</string>
+    <string name="ui_player_lock_btn">Verrouiller</string>
+    <string name="ui_player_quit_btn">Quitter</string>
+    <string name="ui_player_prev_btn">Chaîne précédente</string>
+    <string name="ui_player_chan_minus">− Chaîne</string>
+    <string name="ui_player_chan_plus">Chaîne +</string>
+    <string name="ui_player_next">Suivant</string>
+    <string name="ui_player_live">EN DIRECT</string>
     <string name="ui_player_quality">Qualité</string>
     <string name="ui_player_quality_best">Qualité maximale — la meilleure version disponible du flux.</string>
     <string name="ui_player_prev_channel">Chaîne précédente</string>

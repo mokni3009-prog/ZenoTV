@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Starting-window background for the splash (Theme.ZenoTv.Splash).
+     This is what the user sees from the very first frame, while
+     Application.onCreate and the first layout inflation are still
+     running on the main thread: the same navy gradient + radial glows
+     as bg_splash, with the clean logo — so there is never a blank
+     navy window (the bug seen on the coach's phone: ~4 s of solid
+     #020f2f before the logo appeared).
+     Logo position: the layout centres the whole group (logo 230dp +
+     28dp margin + promises ~34dp + 48dp margin + 5dp bar ≈ 345dp),
+     so the logo centre sits ~58dp above the screen centre on ANY
+     screen size (the offset is independent of the screen height).
+     bottom="116dp" on the centred 230dp item shifts it up by exactly
+     that 58dp, so the window logo and the layout logo coincide and
+     there is no jump when setContentView inflates. Logo file is the
+     bundled zeno_tv_logo.png (transparent corners, audit S3 fixed —
+     do NOT swap in workspace/apps/zeno-tv/zeno-tv-icon-clean.png,
+     whose corners are opaque white).
+     Item width/height need API 23+; minSdk is 23. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/bg_splash" />
+    <item
+        android:width="230dp"
+        android:height="230dp"
+        android:gravity="center"
+        android:bottom="116dp">
+        <bitmap
+            android:src="@drawable/zeno_tv_logo"
+            android:gravity="fill" />
+    </item>
+</layer-list>

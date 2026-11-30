@@ -152,6 +152,32 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     override fun prepare(source: PlaySource, startPositionMs: Long) {
         releasePlayer()
         _state.value = EngineState.Preparing
+        // Crash guard (preview crash 2026-11-30): never construct
+        // libVLC / a Media for an unplayable URI — report it, do not
+        // throw. An empty URI here used to die inside native code.
+        if (!EngineRouter.isPlayable(source)) {
+            val msg = "No playable stream"
+            _state.value = EngineState.Error(PlaybackError.SOURCE_NOT_FOUND, msg)
+            _events.tryEmit(EngineEvent.Error(PlaybackError.SOURCE_NOT_FOUND, msg))
+            return
+        }
+        try {
+            prepareInternal(source, startPositionMs)
+        } catch (t: Throwable) {
+            // libVLC construction / Media creation / play() throw
+            // UnsatisfiedLinkError (an Error, not an Exception) when
+            // the native library cannot load — that used to escape
+            // prepare() uncaught and kill the whole app. Convert it
+            // into an engine error so the chain falls through to mpv
+            // and then to an honest « Lecture impossible ».
+            releasePlayer()
+            val msg = t.message ?: "VLC failed to start"
+            _state.value = EngineState.Error(PlaybackError.ENGINE_CRASH, msg)
+            _events.tryEmit(EngineEvent.Error(PlaybackError.ENGINE_CRASH, msg))
+        }
+    }
+
+    private fun prepareInternal(source: PlaySource, startPositionMs: Long) {
         currentSource = source
         val vlc = libVlc()
         val mp = MediaPlayer(vlc)
@@ -180,8 +206,13 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         mp.setVolume((AudioFxManager.boostedGain(pendingVolume) * 100).toInt().coerceIn(0, 200))
         mp.play()
         // Seek after play: libVLC ignores setTime before playback starts.
+        // Guarded: the player may already be released when this fires.
         if (startPositionMs > 0) {
-            mainHandler.postDelayed({ mp.time = startPositionMs }, 300)
+            mainHandler.postDelayed({
+                try {
+                    if (mediaPlayer === mp) mp.time = startPositionMs
+                } catch (_: Throwable) { }
+            }, 300)
         }
         if (source.isLive && pendingSpeed == 1f) {
             // Manual catch-up for live (technique 20): the shared layer
@@ -194,7 +225,7 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         try {
             mp.vlcVout.setVideoView(view)
             mp.vlcVout.attachViews()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // Surface not ready yet — the controller re-attaches on resume.
         }
     }
@@ -213,7 +244,7 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
 
     override fun release() {
         releasePlayer()
-        try { libVlc?.release() } catch (_: Exception) {}
+        try { libVlc?.release() } catch (_: Throwable) {}
         libVlc = null
         _state.value = EngineState.Released
     }
@@ -221,10 +252,10 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     private fun releasePlayer() {
         val mp = mediaPlayer ?: return
         mediaPlayer = null
-        try { mp.setEventListener(null) } catch (_: Exception) {}
-        try { mp.vlcVout.detachViews() } catch (_: Exception) {}
-        try { mp.stop() } catch (_: Exception) {}
-        try { mp.release() } catch (_: Exception) {}
+        try { mp.setEventListener(null) } catch (_: Throwable) {}
+        try { mp.vlcVout.detachViews() } catch (_: Throwable) {}
+        try { mp.stop() } catch (_: Throwable) {}
+        try { mp.release() } catch (_: Throwable) {}
     }
 
     override fun seekTo(positionMs: Long) {

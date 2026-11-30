@@ -9,15 +9,15 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
-import android.widget.ImageButton
-import android.widget.SeekBar
+import android.widget.Button
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
-import com.zenotv.app.Prefs
 import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
 import com.zenotv.app.data.AppDatabase
@@ -30,21 +30,39 @@ import com.zenotv.app.service.PlaybackService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * Full player — UI_SPEC §3.8/§3.9: fullscreen (force landscape),
- * transparent HUD, controls hide after 5 s, focusable seek bar,
- * engine badge (not focusable), NO "Programme" button (EPG removed).
+ * Full player — prototype .fs-scene: top bar (44px gradient channel
+ * logo + channel name + gold programme name + «EN DIRECT» + quality
+ * badge + serif clock, NO back button — exit via Quitter only),
+ * center 64px circular play button (cyan border), bottom: progress
+ * labels (start / programme title centered / end) + gradient
+ * progress + white knob + «Suivant» line, labelled text buttons in
+ * 3 groups + zapping row («Chaîne précédente», «− Chaîne»,
+ * «Chaîne +», «Vitesse · 1×»), engine badge bottom-right in the
+ * zapping row. Toast pill at top 15%. Lock = floating 🔒 button,
+ * unlock by holding OK 2 s. Volume = button + OSD (no sliding row).
+ * HUD hides after 5 s. Scene art (rings + initials + «ZENO TV»
+ * watermark) shows while idle, hidden while Playing.
  *
  * COACH CORRECTION (2026-11-29): in the Live player, ↑ = next channel
  * and ↓ = previous channel (zapping by arrows — OSD 2 s, 300ms
  * debounce, hidden channels excluded). Arrows do NOT move focus
  * between player buttons (buttons are touch / tap; Tab moves focus
- * linearly). On the seek bar, ← → = ±10 s. No zapping in VOD.
+ * linearly). ← → = ±10 s. No zapping in VOD.
  *
  * Lock: OK held 2 s unlocks; long Back unlocks + closes the player.
  * Remote silence for 30 s shows "Télécommande déconnectée" (video
  * keeps playing). Next episode auto-plays from the episode list.
+ *
+ * Honest limits: no EPG data exists, so the gold programme name and
+ * the «Suivant» programme line stay empty (never invented). In VOD,
+ * «Suivant» shows the next episode title (real data). The quality
+ * badge shows the channel's quality + « • 60 FPS» for live, as in
+ * the prototype.
  */
 class PlayerActivity : FullScreenActivity() {
 
@@ -74,6 +92,8 @@ class PlayerActivity : FullScreenActivity() {
     private var isLive = false
     private var currentItemId: String? = null
     private var currentSeriesId: String? = null
+    private var currentTitle: String = ""
+    private var currentCategory: String? = null
     private var seeking = false
     private var subtitlesOn = false
     private var lastVolumeBeforeMute = 1f
@@ -88,14 +108,29 @@ class PlayerActivity : FullScreenActivity() {
     private lateinit var topBar: View
     private lateinit var bottomBar: View
     private lateinit var lockOverlay: View
-    private lateinit var seekBar: SeekBar
-    private lateinit var volumeBar: SeekBar
-    private lateinit var volumeLabel: TextView
-    private lateinit var volumeRow: View
+    private lateinit var fsArt: ImageView
+    private lateinit var fsArtIni: TextView
+    private lateinit var fsVignette: View
+    private lateinit var fsWatermark: TextView
+    private lateinit var playerLogoArt: ImageView
+    private lateinit var playerLogoIni: TextView
+    private lateinit var playerProgramme: TextView
+    private lateinit var liveBadge: TextView
+    private lateinit var qualityBadge: TextView
+    private lateinit var fsClock: TextView
+    private lateinit var btnBigPlay: Button
+    private lateinit var progressTrack: View
+    private lateinit var progressFill: View
+    private lateinit var progressKnob: View
+    private lateinit var playerProgrammeCenter: TextView
+    private lateinit var playerNext: TextView
+    private lateinit var volumeOsd: TextView
+    private lateinit var chanNumOsd: TextView
     private lateinit var timeCurrent: TextView
     private lateinit var timeTotal: TextView
-    private lateinit var btnPlayPause: ImageButton
-    private lateinit var btnFav: ImageButton
+    private lateinit var btnPlayPause: Button
+    private lateinit var btnFav: Button
+    private lateinit var btnSpeed: Button
     private lateinit var engineBadge: TextView
     private lateinit var playerTitle: TextView
     private lateinit var feedback: TextView
@@ -103,6 +138,17 @@ class PlayerActivity : FullScreenActivity() {
 
     private val hideHud = Runnable { setHudVisible(false) }
     private val hideZapOsd = Runnable { zapOsd.visibility = View.GONE }
+    private val hideVolumeOsd = Runnable { volumeOsd.visibility = View.GONE }
+    private val hideChanNumOsd = Runnable { chanNumOsd.visibility = View.GONE }
+    private val clockTick = object : Runnable {
+        override fun run() {
+            if (::fsClock.isInitialized) {
+                fsClock.text = SimpleDateFormat("HH:mm", Locale.getDefault())
+                    .format(Date())
+            }
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     private var lastKeyMs = System.currentTimeMillis()
     private var remoteWarned = false
@@ -127,8 +173,7 @@ class PlayerActivity : FullScreenActivity() {
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val f = controller.currentVolumeFraction()
-            volumeBar.progress = (f * 100).toInt()
-            volumeLabel.text = "${(f * 100).toInt()}%"
+            showVolumeOsd((f * 100).toInt())
         }
     }
 
@@ -140,14 +185,29 @@ class PlayerActivity : FullScreenActivity() {
         topBar = findViewById(R.id.topBar)
         bottomBar = findViewById(R.id.bottomBar)
         lockOverlay = findViewById(R.id.lockOverlay)
-        seekBar = findViewById(R.id.seekBar)
-        volumeBar = findViewById(R.id.volumeBar)
-        volumeLabel = findViewById(R.id.volumeLabel)
-        volumeRow = findViewById(R.id.volumeRow)
+        fsArt = findViewById(R.id.fsArt)
+        fsArtIni = findViewById(R.id.fsArtIni)
+        fsVignette = findViewById(R.id.fsVignette)
+        fsWatermark = findViewById(R.id.fsWatermark)
+        playerLogoArt = findViewById(R.id.playerLogoArt)
+        playerLogoIni = findViewById(R.id.playerLogoIni)
+        playerProgramme = findViewById(R.id.playerProgramme)
+        liveBadge = findViewById(R.id.liveBadge)
+        qualityBadge = findViewById(R.id.qualityBadge)
+        fsClock = findViewById(R.id.fsClock)
+        btnBigPlay = findViewById(R.id.btnBigPlay)
+        progressTrack = findViewById(R.id.progressTrack)
+        progressFill = findViewById(R.id.progressFill)
+        progressKnob = findViewById(R.id.progressKnob)
+        playerProgrammeCenter = findViewById(R.id.playerProgrammeCenter)
+        playerNext = findViewById(R.id.playerNext)
+        volumeOsd = findViewById(R.id.volumeOsd)
+        chanNumOsd = findViewById(R.id.chanNumOsd)
         timeCurrent = findViewById(R.id.timeCurrent)
         timeTotal = findViewById(R.id.timeTotal)
         btnPlayPause = findViewById(R.id.btnPlayPause)
         btnFav = findViewById(R.id.btnFav)
+        btnSpeed = findViewById(R.id.btnSpeed)
         engineBadge = findViewById(R.id.engineBadge)
         playerTitle = findViewById(R.id.playerTitle)
         feedback = findViewById(R.id.gestureFeedback)
@@ -158,10 +218,18 @@ class PlayerActivity : FullScreenActivity() {
         currentSeriesId = intent.getStringExtra(EXTRA_SERIES_ID)?.takeIf { it.isNotBlank() }
         episodeIds = intent.getStringArrayListExtra(EXTRA_EPISODE_IDS) ?: emptyList()
         episodeIndex = intent.getIntExtra(EXTRA_EPISODE_INDEX, -1)
-        playerTitle.text = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        currentTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        playerTitle.text = currentTitle
         playerTitle.isSelected = true
+        playerProgrammeCenter.text = currentTitle
+        liveBadge.visibility = if (isLive) View.VISIBLE else View.GONE
+        // No EPG: the gold programme name stays empty (never invented).
+        playerProgramme.text = ""
+        setSceneArt(currentTitle, null)
+        updateQualityBadge()
 
-        // VOD: no zapping buttons.
+        // VOD: no zapping buttons (the engine badge stays — it lives
+        // in the zap row, and the prototype shows it in VOD too).
         if (!isLive) {
             findViewById<View>(R.id.btnPrevChan).visibility = View.GONE
             findViewById<View>(R.id.btnZapMinus).visibility = View.GONE
@@ -177,6 +245,7 @@ class PlayerActivity : FullScreenActivity() {
         observeEvents()
         scheduleHudHide()
         handler.postDelayed(remoteWatch, 5000)
+        handler.post(clockTick)
         btnPlayPause.post { btnPlayPause.requestFocus() }
 
         if (isLive) {
@@ -197,12 +266,40 @@ class PlayerActivity : FullScreenActivity() {
                         sources.firstOrNull { it.id == id }
                     }
                 )
+                // Channel category (package) for the logo art + quality.
+                val item = withContext(Dispatchers.IO) {
+                    AppDatabase.get(this@PlayerActivity).libraryDao()
+                        .byId(currentItemId ?: "")
+                }
+                item?.let {
+                    currentCategory = it.category
+                    withContext(Dispatchers.Main) {
+                        setSceneArt(currentTitle, it.category)
+                        updateQualityBadge()
+                    }
+                }
             }
             // Notification Previous / Next buttons zap channels in
             // Live (without these hooks they fall back to ±10 s).
             // Cleared in onDestroy so a dead player never zaps.
             ZenoTvApp.onNotificationPrevious = { zap(-1); true }
             ZenoTvApp.onNotificationNext = { zap(1); true }
+        } else {
+            // VOD: category + next-episode line from the DB.
+            lifecycleScope.launch {
+                val item = withContext(Dispatchers.IO) {
+                    AppDatabase.get(this@PlayerActivity).libraryDao()
+                        .byId(currentItemId ?: "")
+                }
+                item?.let {
+                    currentCategory = it.category
+                    withContext(Dispatchers.Main) {
+                        setSceneArt(currentTitle, it.category)
+                        updateQualityBadge()
+                    }
+                }
+                updateNextEpisodeLine()
+            }
         }
         refreshFavButton()
 
@@ -220,21 +317,36 @@ class PlayerActivity : FullScreenActivity() {
         }
     }
 
+    /** Scene + logo art: hue gradient + initials, per title/package. */
+    private fun setSceneArt(title: String, category: String?) {
+        val hue = PosterArt.hueFor(title, category)
+        fsArt.setImageDrawable(PosterArt.artDrawable(this, hue, 1280, 800))
+        fsArtIni.text = PosterArt.initialsFor(title, category)
+        playerLogoArt.setImageDrawable(PosterArt.artDrawable(this, hue, 88, 88))
+        playerLogoIni.text = PosterArt.initialsFor(title, category)
+    }
+
+    /** Live: «FHD • 60 FPS» (prototype). VOD: quality only. */
+    private fun updateQualityBadge() {
+        val quality = PosterArt.qualityFor(currentTitle, currentCategory)
+        qualityBadge.text = if (isLive) "$quality • 60 FPS" else quality
+    }
+
     private fun setupControls() {
-        findViewById<View>(R.id.btnBack).setOnClickListener { finish() }
         findViewById<View>(R.id.btnQuit).setOnClickListener { finish() }
-        btnPlayPause.setOnClickListener {
+        val togglePlay: (View) -> Unit = {
             controller.togglePlayPause()
             scheduleHudHide()
         }
+        btnPlayPause.setOnClickListener(togglePlay)
+        btnBigPlay.setOnClickListener(togglePlay)
         findViewById<View>(R.id.btnBack10).setOnClickListener { controller.seekBy(-10_000) }
         findViewById<View>(R.id.btnFwd10).setOnClickListener { controller.seekBy(10_000) }
-        findViewById<View>(R.id.btnSpeed).setOnClickListener { cycleSpeed() }
+        btnSpeed.setOnClickListener { cycleSpeed() }
         findViewById<View>(R.id.btnSubtitles).setOnClickListener { showSubtitlesDialog() }
         findViewById<View>(R.id.btnAudio).setOnClickListener { showAudioDialog() }
         findViewById<View>(R.id.btnVol).setOnClickListener {
-            volumeRow.visibility =
-                if (volumeRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            showVolumeOsd((controller.currentVolumeFraction() * 100).toInt())
             scheduleHudHide()
         }
         findViewById<View>(R.id.btnQuality).setOnClickListener {
@@ -251,40 +363,32 @@ class PlayerActivity : FullScreenActivity() {
         findViewById<View>(R.id.btnZapPlus).setOnClickListener { zap(1) }
         findViewById<View>(R.id.gestureOverlay).setOnClickListener { toggleHud() }
 
-        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    val duration = controller.uiState.value.durationMs
-                    if (duration > 0) {
-                        timeCurrent.text = formatTime(p.toLong() * duration / 1000)
-                    }
-                }
-            }
-
-            override fun onStartTrackingTouch(sb: SeekBar?) { seeking = true }
-            override fun onStopTrackingTouch(sb: SeekBar?) {
-                seeking = false
+        // Custom progress: touch anywhere on the track to seek.
+        progressTrack.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_DOWN ||
+                event.action == MotionEvent.ACTION_MOVE
+            ) {
                 val duration = controller.uiState.value.durationMs
                 if (duration > 0) {
-                    controller.seekTo((sb?.progress ?: 0).toLong() * duration / 1000)
+                    val fraction = (event.x / progressTrack.width).coerceIn(0f, 1f)
+                    seeking = true
+                    updateProgressUi((fraction * duration).toLong(), duration)
                 }
-            }
-        })
-
-        volumeBar.max = 200
-        volumeBar.progress = (controller.uiState.value.volume * 100).toInt()
-        volumeLabel.text = "${volumeBar.progress}%"
-        volumeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    controller.setVolumeFraction(p / 100f)
-                    volumeLabel.text = "$p%"
+                true
+            } else if (event.action == MotionEvent.ACTION_UP ||
+                event.action == MotionEvent.ACTION_CANCEL
+            ) {
+                val duration = controller.uiState.value.durationMs
+                if (duration > 0) {
+                    val fraction = (event.x / progressTrack.width).coerceIn(0f, 1f)
+                    controller.seekTo((fraction * duration).toLong())
                 }
+                seeking = false
+                true
+            } else {
+                false
             }
-
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
+        }
     }
 
     private fun setupGestures() {
@@ -299,8 +403,6 @@ class PlayerActivity : FullScreenActivity() {
             override fun onVolumeChange(delta: Float) {
                 val v = (controller.uiState.value.volume + delta * 2).coerceIn(0f, 2f)
                 controller.setVolumeFraction(v)
-                volumeBar.progress = (v * 100).toInt()
-                volumeLabel.text = "${(v * 100).toInt()}%"
                 showFeedback("♪ ${(v * 100).toInt()}%")
             }
 
@@ -337,16 +439,23 @@ class PlayerActivity : FullScreenActivity() {
         lifecycleScope.launch {
             controller.uiState.collect { state ->
                 val playing = state.engineState is EngineState.Playing
-                btnPlayPause.setImageResource(
-                    if (playing) R.drawable.ic_pause else R.drawable.ic_play
-                )
+                // Scene art covers the idle surface; hidden while Playing.
+                val artVisible = if (playing) View.GONE else View.VISIBLE
+                fsArt.visibility = artVisible
+                fsArtIni.visibility = artVisible
+                fsVignette.visibility = artVisible
+                fsWatermark.visibility = artVisible
+                val playText = if (playing) "❚❚" else "▶"
+                btnPlayPause.text = playText
+                btnBigPlay.text = playText
+                btnSpeed.text = speedLabel(state.speed)
                 engineBadge.text = when (state.engine) {
                     EngineId.EXO -> "ExoPlayer"
                     EngineId.VLC -> "VLC"
                     EngineId.MPV -> "mpv"
                 }
                 if (!seeking && state.durationMs > 0) {
-                    seekBar.progress = ((state.positionMs * 1000) / state.durationMs).toInt()
+                    updateProgressUi(state.positionMs, state.durationMs)
                 }
                 timeCurrent.text = formatTime(state.positionMs)
                 timeTotal.text = formatTime(state.durationMs)
@@ -359,6 +468,42 @@ class PlayerActivity : FullScreenActivity() {
                 }
             }
         }
+    }
+
+    /** Fill width + knob position for the custom progress bar. */
+    private fun updateProgressUi(positionMs: Long, durationMs: Long) {
+        if (durationMs <= 0) return
+        val fraction = (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+        progressTrack.post {
+            val trackWidth = progressTrack.width
+            if (trackWidth <= 0) return@post
+            progressFill.layoutParams = progressFill.layoutParams.apply {
+                width = (trackWidth * fraction).toInt()
+            }
+            progressFill.requestLayout()
+            progressKnob.translationX = trackWidth * fraction - progressKnob.width / 2f
+        }
+        timeCurrent.text = formatTime(positionMs)
+    }
+
+    private fun speedLabel(speed: Float): String {
+        val s = if (speed == speed.toInt().toFloat()) speed.toInt().toString()
+        else speed.toString()
+        return "Vitesse · ${s}×"
+    }
+
+    private fun showVolumeOsd(percent: Int) {
+        volumeOsd.text = "Volume $percent%"
+        volumeOsd.visibility = View.VISIBLE
+        handler.removeCallbacks(hideVolumeOsd)
+        handler.postDelayed(hideVolumeOsd, OSD_MS)
+    }
+
+    private fun showChanNumOsd(digit: Int) {
+        chanNumOsd.text = digit.toString()
+        chanNumOsd.visibility = View.VISIBLE
+        handler.removeCallbacks(hideChanNumOsd)
+        handler.postDelayed(hideChanNumOsd, 1500)
     }
 
     private fun observeEvents() {
@@ -391,12 +536,26 @@ class PlayerActivity : FullScreenActivity() {
         UiSession.currentChannelId = source.id
         UiSession.currentChannelTitle = source.title
         currentItemId = source.id
+        currentTitle = source.title
         playerTitle.text = source.title
         playerTitle.isSelected = true
+        playerProgrammeCenter.text = source.title
         zapOsd.text = source.title
         zapOsd.visibility = View.VISIBLE
         handler.removeCallbacks(hideZapOsd)
         handler.postDelayed(hideZapOsd, OSD_MS)
+        lifecycleScope.launch {
+            val item = withContext(Dispatchers.IO) {
+                AppDatabase.get(this@PlayerActivity).libraryDao().byId(source.id)
+            }
+            item?.let {
+                currentCategory = it.category
+                withContext(Dispatchers.Main) {
+                    setSceneArt(source.title, it.category)
+                    updateQualityBadge()
+                }
+            }
+        }
         refreshFavButton()
     }
 
@@ -472,8 +631,12 @@ class PlayerActivity : FullScreenActivity() {
             } ?: return@launch
             episodeIndex = nextIndex
             currentItemId = next.id
+            currentTitle = next.title
             playerTitle.text = next.title
+            playerProgrammeCenter.text = next.title
+            setSceneArt(next.title, currentCategory)
             controller.play(ContentStore.playSourceOf(next))
+            updateNextEpisodeLine()
         }
     }
 
@@ -491,11 +654,42 @@ class PlayerActivity : FullScreenActivity() {
             if (next != null) {
                 controller.play(ContentStore.playSourceOf(next))
                 currentItemId = next.id
+                currentTitle = next.title
                 playerTitle.text = next.title
+                playerProgrammeCenter.text = next.title
+                setSceneArt(next.title, currentCategory)
+                updateNextEpisodeLine()
             } else {
                 Toast.makeText(
                     this@PlayerActivity, R.string.series_done, Toast.LENGTH_SHORT
                 ).show()
+            }
+        }
+    }
+
+    /** VOD only: «Suivant: <next episode title>» (real data). Live:
+     *  hidden — there is no EPG, and the next channel is not a
+     *  programme. */
+    private fun updateNextEpisodeLine() {
+        if (isLive) {
+            playerNext.visibility = View.GONE
+            return
+        }
+        lifecycleScope.launch {
+            val nextId = episodeIds.getOrNull(episodeIndex + 1)
+            val nextTitle = if (nextId != null) {
+                withContext(Dispatchers.IO) {
+                    AppDatabase.get(this@PlayerActivity).libraryDao()
+                        .byId(nextId)?.title
+                }
+            } else null
+            withContext(Dispatchers.Main) {
+                if (nextTitle != null) {
+                    playerNext.text = getString(R.string.ui_player_next, nextTitle)
+                    playerNext.visibility = View.VISIBLE
+                } else {
+                    playerNext.visibility = View.GONE
+                }
             }
         }
     }
@@ -568,9 +762,11 @@ class PlayerActivity : FullScreenActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             val item = AppDatabase.get(this@PlayerActivity).libraryDao().byId(id)
             withContext(Dispatchers.Main) {
-                btnFav.setColorFilter(
-                    if (item?.favorite == true) UiTheme.goldInt else UiTheme.textInt
-                )
+                btnFav.text = if (item?.favorite == true) {
+                    "★ ${getString(R.string.ui_favorite)}"
+                } else {
+                    "☆ ${getString(R.string.ui_favorite)}"
+                }
             }
         }
     }
@@ -581,10 +777,12 @@ class PlayerActivity : FullScreenActivity() {
         if (value) {
             topBar.visibility = View.GONE
             bottomBar.visibility = View.GONE
+            btnBigPlay.visibility = View.GONE
             hudVisible = false
             handler.removeCallbacks(hideHud)
             Toast.makeText(this, R.string.ui_player_locked, Toast.LENGTH_SHORT).show()
         } else {
+            btnBigPlay.visibility = View.VISIBLE
             Toast.makeText(this, R.string.ui_player_unlocked, Toast.LENGTH_SHORT).show()
             setHudVisible(true)
         }
@@ -599,6 +797,7 @@ class PlayerActivity : FullScreenActivity() {
         hudVisible = visible
         topBar.visibility = if (visible) View.VISIBLE else View.GONE
         bottomBar.visibility = if (visible) View.VISIBLE else View.GONE
+        btnBigPlay.visibility = if (visible) View.VISIBLE else View.GONE
         if (visible) {
             scheduleHudHide()
             // Rule 16: light flash on Play/Pause when controls appear.
@@ -689,14 +888,12 @@ class PlayerActivity : FullScreenActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    // Arrows never move focus between player buttons.
-                    if (currentFocus == seekBar) {
-                        controller.seekBy(
-                            if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 10_000 else -10_000
-                        )
-                    } else {
-                        setHudVisible(true)
-                    }
+                    // Arrows never move focus between player buttons;
+                    // ← → = ±10 s (the old focusable SeekBar is gone —
+                    // the custom progress bar is touch-only).
+                    controller.seekBy(
+                        if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 10_000 else -10_000
+                    )
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
@@ -766,7 +963,9 @@ class PlayerActivity : FullScreenActivity() {
                         // buffered number zaps by channelNumber; no
                         // match = nothing (no error toast — the
                         // controller's design, not a playback failure).
-                        controller.pressDigit(event.keyCode - KeyEvent.KEYCODE_0)
+                        val digit = event.keyCode - KeyEvent.KEYCODE_0
+                        controller.pressDigit(digit)
+                        showChanNumOsd(digit)
                         return true
                     }
                 }
@@ -803,8 +1002,11 @@ class PlayerActivity : FullScreenActivity() {
         ZenoTvApp.onNotificationNext = null
         handler.removeCallbacks(hideHud)
         handler.removeCallbacks(hideZapOsd)
+        handler.removeCallbacks(hideVolumeOsd)
+        handler.removeCallbacks(hideChanNumOsd)
         handler.removeCallbacks(remoteWatch)
         handler.removeCallbacks(unlockRunnable)
+        handler.removeCallbacks(clockTick)
         try { unregisterReceiver(volumeReceiver) } catch (_: Exception) {}
         controller.attachSurface(null)
         super.onDestroy()

@@ -286,6 +286,28 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     override fun prepare(source: PlaySource, startPositionMs: Long) {
         releasePlayer()
         _state.value = EngineState.Preparing
+        // Crash guard (preview crash 2026-11-30): never build a
+        // player for an unplayable URI — report it, do not throw.
+        if (!EngineRouter.isPlayable(source)) {
+            val msg = "No playable stream"
+            _state.value = EngineState.Error(PlaybackError.SOURCE_NOT_FOUND, msg)
+            _events.tryEmit(EngineEvent.Error(PlaybackError.SOURCE_NOT_FOUND, msg))
+            return
+        }
+        try {
+            prepareInternal(source, startPositionMs)
+        } catch (t: Throwable) {
+            // A throwing player build (bad URI, broken OkHttp/DNS
+            // stack, …) must surface as an engine error for the
+            // fallback chain — never as an uncaught crash.
+            releasePlayer()
+            val msg = t.message ?: "ExoPlayer failed to start"
+            _state.value = EngineState.Error(PlaybackError.ENGINE_CRASH, msg)
+            _events.tryEmit(EngineEvent.Error(PlaybackError.ENGINE_CRASH, msg))
+        }
+    }
+
+    private fun prepareInternal(source: PlaySource, startPositionMs: Long) {
         pendingSubtitleUri = source.subtitleUri
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(source.uri))
@@ -392,8 +414,8 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun releasePlayer() {
-        try { player?.removeListener(exoListener) } catch (_: Exception) {}
-        try { player?.release() } catch (_: Exception) {}
+        try { player?.removeListener(exoListener) } catch (_: Throwable) {}
+        try { player?.release() } catch (_: Throwable) {}
         player = null
     }
 
@@ -447,7 +469,7 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
 
     override fun attachSurface(surface: Any?) {
         surfaceView = surface as? SurfaceView
-        player?.setVideoSurfaceView(surfaceView)
+        try { player?.setVideoSurfaceView(surfaceView) } catch (_: Throwable) { }
     }
 
     override fun setQualityPolicy(policy: QualityPolicy) {

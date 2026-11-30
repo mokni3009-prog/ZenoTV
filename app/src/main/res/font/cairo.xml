@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cairo — the prototype font (Google Fonts Cairo 400/700/800/900).
+     Latin subset files (fontsource); Arabic glyphs fall back to the
+     system font per glyph, as Android does for any missing glyph. -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="400"
+        app:font="@font/cairo_400"
+        app:fontStyle="normal"
+        app:fontWeight="400" />
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="700"
+        app:font="@font/cairo_700"
+        app:fontStyle="normal"
+        app:fontWeight="700" />
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="800"
+        app:font="@font/cairo_800"
+        app:fontStyle="normal"
+        app:fontWeight="800" />
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="900"
+        app:font="@font/cairo_900"
+        app:fontStyle="normal"
+        app:fontWeight="900" />
+</font-family>

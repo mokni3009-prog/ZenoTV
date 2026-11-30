@@ -5,12 +5,15 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
 import com.zenotv.app.data.LibraryItemEntity
 import com.zenotv.app.data.PlaylistSourceEntity
+import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Row adapters — rows show the NAME only (UI_SPEC §2): no quality
@@ -160,25 +163,27 @@ class PosterAdapter(
 
     inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
         private val frame: View = view.findViewById(R.id.posterFrame)
+        private val art: ImageView = view.findViewById(R.id.posterArt)
         private val initials: TextView = view.findViewById(R.id.posterInitials)
         private val badge: TextView = view.findViewById(R.id.posterBadge)
         private val progress: View = view.findViewById(R.id.posterProgress)
         private val title: TextView = view.findViewById(R.id.posterTitle)
-        private val meta: TextView = view.findViewById(R.id.posterMeta)
 
         fun bind(item: LibraryItemEntity) {
             title.text = item.title
-            // Poster placeholder (prototype): gradient + big serif initials.
-            initials.text = item.title.split(" ").filter { it.isNotBlank() }
-                .take(2).joinToString("") { it.first().uppercaseChar().toString() }
-            meta.text = listOfNotNull(
-                item.year?.toString(),
-                item.category
-            ).joinToString(" · ")
-            // No rating data comes with M3U sources (no rating field in
-            // the imported entities), so the badge stays hidden rather
-            // than showing an invented score.
-            badge.visibility = View.GONE
+            // Prototype poster: hue art + big serif initials.
+            val hue = PosterArt.hueFor(item.title, item.category)
+            art.setImageDrawable(PosterArt.artDrawable(itemView.context, hue, 192, 288))
+            initials.text = PosterArt.initialsFor(item.title, item.category)
+            // Rating badge (bottom-left, blue): only when the demo
+            // metadata carries a rating — never an invented score.
+            val rating = PosterArt.metaFor(item.title)?.rating
+            if (rating != null) {
+                badge.visibility = View.VISIBLE
+                badge.text = String.format(Locale.getDefault(), "★ %.1f", rating)
+            } else {
+                badge.visibility = View.GONE
+            }
             if (item.resumePositionMs > 0 && item.durationMs > 0) {
                 progress.visibility = View.VISIBLE
                 (progress as? android.widget.ProgressBar)?.progress =
@@ -187,7 +192,7 @@ class PosterAdapter(
                 progress.visibility = View.GONE
             }
             if (item.id == selectedId) {
-                frame.background = UiTheme.gradientDrawable(14f, itemView.context)
+                frame.background = UiTheme.gradientDrawable(11f, itemView.context)
                 itemView.scaleX = 1.015f
                 itemView.scaleY = 1.015f
             } else {
@@ -200,6 +205,227 @@ class PosterAdapter(
             LongPressRing.attach(itemView) {
                 onLongPress?.invoke(item)
                 onLongPress != null
+            }
+        }
+    }
+}
+
+/** Favorite poster grid (88px, rating bottom-left, gold star top-right). */
+class FavPosterAdapter(
+    private var items: List<LibraryItemEntity>,
+    private val onClick: (LibraryItemEntity) -> Unit
+) : RecyclerView.Adapter<FavPosterAdapter.Holder>() {
+
+    fun submit(list: List<LibraryItemEntity>) {
+        items = list
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_poster_fav, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
+    override fun getItemCount(): Int = items.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val art: ImageView = view.findViewById(R.id.favPosterArt)
+        private val initials: TextView = view.findViewById(R.id.favPosterInitials)
+        private val badge: TextView = view.findViewById(R.id.favPosterBadge)
+        private val title: TextView = view.findViewById(R.id.favPosterTitle)
+
+        fun bind(item: LibraryItemEntity) {
+            title.text = item.title
+            val hue = PosterArt.hueFor(item.title, item.category)
+            art.setImageDrawable(PosterArt.artDrawable(itemView.context, hue, 176, 264))
+            initials.text = PosterArt.initialsFor(item.title, item.category)
+            val rating = PosterArt.metaFor(item.title)?.rating
+            if (rating != null) {
+                badge.visibility = View.VISIBLE
+                badge.text = String.format(Locale.getDefault(), "★ %.1f", rating)
+            } else {
+                badge.visibility = View.GONE
+            }
+            itemView.setOnClickListener { onClick(item) }
+        }
+    }
+}
+
+/** Similar titles (168px cards, 16:9 thumbs, rating overlay). */
+class SimilarAdapter(
+    private var items: List<LibraryItemEntity>,
+    private val onClick: (LibraryItemEntity) -> Unit
+) : RecyclerView.Adapter<SimilarAdapter.Holder>() {
+
+    fun submit(list: List<LibraryItemEntity>) {
+        items = list
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_similar, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
+    override fun getItemCount(): Int = items.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val art: ImageView = view.findViewById(R.id.simArt)
+        private val ini: TextView = view.findViewById(R.id.simIni)
+        private val rate: TextView = view.findViewById(R.id.simRate)
+        private val title: TextView = view.findViewById(R.id.simTitle)
+
+        fun bind(item: LibraryItemEntity) {
+            title.text = item.title
+            val hue = PosterArt.hueFor(item.title, item.category)
+            art.setImageDrawable(PosterArt.artDrawable(itemView.context, hue, 336, 190))
+            ini.text = PosterArt.initialsFor(item.title, item.category)
+            val rating = PosterArt.metaFor(item.title)?.rating
+            if (rating != null) {
+                rate.visibility = View.VISIBLE
+                rate.text = String.format(Locale.getDefault(), "★ %.1f", rating)
+            } else {
+                rate.visibility = View.GONE
+            }
+            itemView.setOnClickListener { onClick(item) }
+        }
+    }
+}
+
+/** Episode cards (2-column grid): 16:9 thumb + title + «S01E01 • 42 min • 4K». */
+class EpisodeCardAdapter(
+    private var items: List<LibraryItemEntity>,
+    private val seriesHue: Int,
+    private val seriesQuality: String,
+    private val onClick: (LibraryItemEntity) -> Unit
+) : RecyclerView.Adapter<EpisodeCardAdapter.Holder>() {
+
+    fun submit(list: List<LibraryItemEntity>) {
+        items = list
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_episode_card, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
+    override fun getItemCount(): Int = items.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val thumbArt: ImageView = view.findViewById(R.id.epThumbArt)
+        private val title: TextView = view.findViewById(R.id.epTitle)
+        private val meta: TextView = view.findViewById(R.id.epMeta)
+
+        fun bind(item: LibraryItemEntity) {
+            title.text = item.title
+            val epNum = item.episode ?: 1
+            val season = item.season ?: 1
+            // Prototype thumb hue: (series hue + episode * 14) % 360.
+            val hue = (seriesHue + epNum * 14) % 360
+            thumbArt.setImageDrawable(
+                PosterArt.artDrawable(itemView.context, hue, 152, 86)
+            )
+            val dur = if (item.durationMs > 0) {
+                val m = item.durationMs / 60000
+                "$m ${itemView.context.getString(R.string.ui_min)}"
+            } else ""
+            val code = "S%02dE%02d".format(season, epNum)
+            meta.text = listOf(code, dur, seriesQuality)
+                .filter { it.isNotBlank() }.joinToString(" • ")
+            itemView.setOnClickListener { onClick(item) }
+        }
+    }
+}
+
+/** Cast track (104px cards, circular avatars with initials). */
+data class CastMember(val name: String, val role: String)
+
+class CastAdapter(
+    private var members: List<CastMember>
+) : RecyclerView.Adapter<CastAdapter.Holder>() {
+
+    fun submit(list: List<CastMember>) {
+        members = list
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_cast, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(members[position])
+    override fun getItemCount(): Int = members.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val avatar: ImageView = view.findViewById(R.id.castAvatar)
+        private val avatarIni: TextView = view.findViewById(R.id.castAvatarIni)
+        private val name: TextView = view.findViewById(R.id.castName)
+        private val role: TextView = view.findViewById(R.id.castRole)
+
+        fun bind(member: CastMember) {
+            name.text = member.name
+            role.text = member.role
+            val hue = abs(member.name.hashCode()) % 360
+            avatar.setImageDrawable(PosterArt.avatarDrawable(itemView.context, hue, 104))
+            val parts = member.name.split(" ").filter { it.isNotBlank() }
+            avatarIni.text = when {
+                parts.size >= 2 -> (parts.first().first().toString() + parts.last().first().toString()).uppercase()
+                parts.size == 1 -> parts.first().take(2).uppercase()
+                else -> "?"
+            }
+        }
+    }
+}
+
+/** Add-list method cards (2-line: icon + bold name + muted description). */
+data class MethodItem(val icon: String, val name: String, val desc: String)
+
+class MethodAdapter(
+    private var methods: List<MethodItem>,
+    private var selected: Int,
+    private val onSelect: (Int) -> Unit
+) : RecyclerView.Adapter<MethodAdapter.Holder>() {
+
+    fun select(index: Int) {
+        selected = index
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_method_card, parent, false)
+        return Holder(view)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(methods[position], position)
+    override fun getItemCount(): Int = methods.size
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val icon: TextView = view.findViewById(R.id.methodIcon)
+        private val name: TextView = view.findViewById(R.id.methodName)
+        private val desc: TextView = view.findViewById(R.id.methodDesc)
+
+        fun bind(method: MethodItem, position: Int) {
+            icon.text = method.icon
+            name.text = method.name
+            desc.text = method.desc
+            itemView.background = itemView.context.getDrawable(
+                if (position == selected) R.drawable.bg_method_selected else R.drawable.bg_card
+            )
+            itemView.setOnClickListener {
+                if (position != selected) {
+                    select(position)
+                    onSelect(position)
+                }
             }
         }
     }
@@ -273,19 +499,32 @@ class ProfileAdapter(
     override fun getItemCount(): Int = sources.size
 
     inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val avatar: ImageView = view.findViewById(R.id.profileAvatar)
+        private val avatarIni: TextView = view.findViewById(R.id.profileAvatarIni)
         private val name: TextView = view.findViewById(R.id.profileName)
         private val state: TextView = view.findViewById(R.id.profileState)
         private val switch: android.widget.Switch = view.findViewById(R.id.profileSwitch)
         private val type: TextView = view.findViewById(R.id.profileType)
+        private val srcBadge: TextView = view.findViewById(R.id.profileSrcBadge)
         private val counts: TextView = view.findViewById(R.id.profileCounts)
 
         fun bind(source: PlaylistSourceEntity) {
             name.text = source.name
             val ctx = itemView.context
-            type.text = when (source.kind) {
-                "M3U8_URL" -> ctx.getString(R.string.ui_profile_type_m3u8)
+            // Prototype .prof-card: avatar (initials) + URL meta + src-badge.
+            val hue = abs(source.name.hashCode()) % 360
+            avatar.setImageDrawable(PosterArt.avatarDrawable(ctx, hue, 96))
+            val words = source.name.split(" ").filter { it.isNotBlank() }
+            avatarIni.text = when {
+                words.size >= 2 -> (words.first().first().toString() + words.last().first().toString()).uppercase()
+                words.size == 1 -> words.first().take(2).uppercase()
+                else -> "?"
+            }
+            type.text = source.url
+            srcBadge.text = when (source.kind) {
+                "M3U8_URL" -> "M3U8"
                 "M3U_FILE" -> ctx.getString(R.string.ui_profile_type_file)
-                else -> ctx.getString(R.string.ui_profile_type_m3u)
+                else -> "M3U"
             }
             counts.text = ctx.getString(
                 R.string.ui_profile_counts,
@@ -294,6 +533,13 @@ class ProfileAdapter(
             state.text = ctx.getString(
                 if (source.enabled) R.string.ui_active else R.string.ui_inactive
             )
+            if (source.enabled) {
+                state.background = ctx.getDrawable(R.drawable.bg_chip_selected)
+                state.setTextColor(UiTheme.darkTextInt)
+            } else {
+                state.background = ctx.getDrawable(R.drawable.bg_chip)
+                state.setTextColor(UiTheme.mutedInt)
+            }
             switch.isChecked = source.enabled
             // Disabled card stays, dimmed, re-enableable (UI_SPEC §3.11).
             itemView.alpha = if (source.enabled) 1f else 0.5f

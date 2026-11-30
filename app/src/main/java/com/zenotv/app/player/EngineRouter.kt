@@ -85,6 +85,40 @@ object EngineRouter {
         }
     }
 
+    /**
+     * Crash guard (preview crash 2026-11-30, Infinix X650C / SDK 28):
+     * a source with no usable stream address must NEVER reach an
+     * engine. The phantom «dino» row (the playlist name stored as a
+     * channel) carries an empty / scheme-less URI; handed verbatim to
+     * ExoPlayer then libVLC/libmpv, it died inside unguarded native
+     * code with no Java exception and no crash report. This is the
+     * single gate every playback entry point checks first
+     * (PlayerController.play, every engine's prepare, LiveTv preview).
+     *
+     * Accepts: http/https/rtsp(s)/rtmp/mms(s)/file/content URLs with a
+     * non-empty address after "://", and absolute local paths
+     * ("/storage/…"). Rejects: blank, bare words ("dino"), relative
+     * paths, unknown schemes. A plain .m3u playlist URL is NOT
+     * rejected here — VLC parses playlists natively.
+     */
+    fun isPlayableUri(uri: String?): Boolean {
+        if (uri.isNullOrBlank()) return false
+        val u = uri.trim()
+        if (u.startsWith("/")) return true // absolute local file path
+        val schemeEnd = u.indexOf("://")
+        if (schemeEnd <= 0) return false // bare word / relative path
+        val scheme = u.substring(0, schemeEnd).lowercase()
+        if (scheme !in setOf(
+                "http", "https", "rtsp", "rtsps", "rtmp",
+                "mms", "mmsh", "file", "content"
+            )
+        ) return false
+        return u.substring(schemeEnd + 3).isNotBlank()
+    }
+
+    /** Same gate for a whole [PlaySource]. */
+    fun isPlayable(source: PlaySource): Boolean = isPlayableUri(source.uri)
+
     /** The full fallback chain in order (for the self-test / UI badge). */
     val FALLBACK_CHAIN: List<EngineId> = listOf(
         EngineId.EXO, EngineId.VLC, EngineId.MPV

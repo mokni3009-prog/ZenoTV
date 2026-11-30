@@ -7,7 +7,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0c1a3a"
+    android:background="@drawable/bg_mgmt_panel"
     android:orientation="vertical"
     android:padding="16dp">
 
@@ -17,7 +17,7 @@
         android:layout_height="wrap_content"
         android:text="@string/ui_manage_package"
         android:textColor="#ecf3ff"
-        android:textSize="20sp"
+        android:textSize="17sp"
         android:textStyle="bold" />
 
     <TextView
@@ -26,7 +26,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
         android:textColor="#3fe3ff"
-        android:textSize="13sp" />
+        android:textSize="12sp" />
 
     <LinearLayout
         android:id="@+id/manageOptions"
@@ -95,4 +95,15 @@
             android:text="@string/ui_ok"
             android:textColor="#04101f" />
     </LinearLayout>
+
+    <!-- Prototype .mgmt-foot: a single «Fermer» button at the bottom
+         while the options list is shown (no sub-panel open). -->
+    <Button
+        android:id="@+id/btnManageClose"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="12dp"
+        android:background="@drawable/bg_chip"
+        android:text="@string/ui_close"
+        android:textColor="#ecf3ff" />
 </LinearLayout>

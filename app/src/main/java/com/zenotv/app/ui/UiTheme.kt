@@ -36,8 +36,9 @@ object UiTheme {
     val dangerInt: Int get() = Color.parseColor(DANGER)
     val darkTextInt: Int get() = Color.parseColor(DARK_TEXT)
 
-    /** Gold -> cyan gradient (92deg in the prototype). */
-    fun gradientDrawable(cornerRadiusDp: Float = 14f, context: Context? = null): GradientDrawable {
+    /** Gold -> cyan gradient (92deg in the prototype). Default radius 11px
+     *  (prototype .rail a / .lv-row / .method radius). */
+    fun gradientDrawable(cornerRadiusDp: Float = 11f, context: Context? = null): GradientDrawable {
         val d = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(goldInt, Color.parseColor("#ffe9a8"), Color.parseColor("#7ef0d4"), cyanInt)
@@ -49,7 +50,7 @@ object UiTheme {
 
     /** Active / selected row: gradient fill + dark text + neon glow. */
     fun applyActiveBackground(view: android.view.View, context: Context) {
-        view.background = gradientDrawable(14f, context)
+        view.background = gradientDrawable(11f, context)
         view.elevation = 8f
     }
 

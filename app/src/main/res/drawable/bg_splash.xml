@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Prototype body: radial cyan glow top + radial gold glow bottom over
+     linear-gradient(160deg,#081430,#020f2f 55%,#030614). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:startColor="#081430" android:centerColor="#020f2f" android:endColor="#030614"
+                android:angle="135" android:type="linear"/>
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:gradientRadius="420dp"
+                android:centerX="0.32" android:centerY="0.18"
+                android:startColor="#333FE3FF" android:endColor="#003FE3FF"/>
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:gradientRadius="420dp"
+                android:centerX="0.78" android:centerY="0.92"
+                android:startColor="#2BFFC94D" android:endColor="#00FFC94D"/>
+        </shape>
+    </item>
+</layer-list>

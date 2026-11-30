@@ -12,6 +12,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
 import com.zenotv.app.data.AppDatabase
+import com.zenotv.app.data.ContentKind
 import com.zenotv.app.data.PlaylistSourceEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,6 +51,7 @@ class ProfilesActivity : FullScreenActivity() {
 
         profilesList = findViewById(R.id.profilesList)
         addButton = findViewById(R.id.btnAddProfile)
+        addButton.text = "＋ " + getString(R.string.ui_add_profile)
         countText = findViewById(R.id.profilesCount)
 
         profilesList.layoutManager = LinearLayoutManager(this)
@@ -84,7 +86,11 @@ class ProfilesActivity : FullScreenActivity() {
             val dao = AppDatabase.get(this@ProfilesActivity).libraryDao()
             sources = withContext(Dispatchers.IO) { dao.sources() }
             val items = withContext(Dispatchers.IO) { dao.all() }
-            val packageCounts = items.groupBy { it.sourceId ?: "" }
+            // The prototype card counts CHANNEL packages only (p1 = 7,
+            // not 17 distinct categories across all kinds).
+            val packageCounts = items
+                .filter { it.kind == ContentKind.CHANNEL.name }
+                .groupBy { it.sourceId ?: "" }
                 .mapValues { (_, list) -> list.mapNotNull { it.category }.distinct().size }
             adapter.submit(sources, packageCounts)
             countText.text = getString(R.string.ui_profiles_count, sources.size)

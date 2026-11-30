@@ -89,12 +89,10 @@ object SourceImporter {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    /** Default package (per kind) when an entry has no group-title. */
-    private fun defaultPackageName(kind: PackageKind): String = when (kind) {
-        PackageKind.CHANNEL -> "Chaînes"
-        PackageKind.MOVIE -> "Films"
-        PackageKind.SERIES -> "Séries"
-    }
+    /** Default package when an entry has no group-title: "Sans groupe"
+     *  — NEVER the profile/list name. A missing group must never
+     *  create a phantom package (or item) named after the list. */
+    private fun defaultPackageName(kind: PackageKind): String = "Sans groupe"
 
     // ------------------------------------------------------------------
     // Primary API — import into an existing profile
@@ -106,7 +104,7 @@ object SourceImporter {
         onProgress: (ImportProgress) -> Unit
     ): ImportResult? = withContext(Dispatchers.IO) {
         if (url.isBlank()) {
-            onProgress(ImportProgress.Failed("empty"))
+            onProgress(ImportProgress.Failed("Adresse vide"))
             return@withContext null
         }
         val req = Request.Builder().url(url).build()
@@ -118,7 +116,7 @@ object SourceImporter {
                 }
                 val reader = resp.body?.byteStream()?.bufferedReader()
                     ?: run {
-                        onProgress(ImportProgress.Failed("empty"))
+                        onProgress(ImportProgress.Failed("Réponse vide du serveur"))
                         return@withContext null
                     }
                 importReader(profileId, url, reader, db, onProgress)
@@ -149,7 +147,7 @@ object SourceImporter {
             } else {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()
                     ?: run {
-                        onProgress(ImportProgress.Failed("empty"))
+                        onProgress(ImportProgress.Failed("Impossible de lire le fichier"))
                         return@withContext null
                     }
             }
@@ -180,20 +178,34 @@ object SourceImporter {
         val parsed = M3uParser.parse(reader) { scanned ->
             onProgress(ImportProgress.Discovering(scanned))
         }
-        val profile = db.profileDao().byId(profileId)
         val entries = when {
             parsed.mediaPlaylist -> {
-                // Single HLS stream: one channel, titled after the profile.
+                // Single HLS stream: one channel. Its title comes
+                // from the STREAM URL itself — NEVER the profile /
+                // list name, so a list can never collapse into a
+                // phantom item named after the list. (The parser
+                // only sets mediaPlaylist when no channel-like
+                // #EXTINF was seen, so a real list never takes
+                // this branch.)
                 listOf(
                     M3uParser.M3uEntry(
-                        title = profile?.name ?: titleFromUrl(sourceRef),
+                        title = titleFromUrl(sourceRef),
                         url = sourceRef, logo = null, group = null,
                         tvgId = null, kind = ContentKind.CHANNEL
                     )
                 )
             }
             parsed.entries.isEmpty() -> {
-                onProgress(ImportProgress.Failed("empty"))
+                // A real failure: show a clear error and STOP here.
+                // Nothing is stored, no profile is left with zero
+                // items, and the UI never opens an empty Live TV.
+                val msg = if (parsed.malformedLines > 0) {
+                    "Liste illisible : ${parsed.malformedLines} entrée(s) sans adresse, " +
+                        "aucune chaîne trouvée"
+                } else {
+                    "Liste vide : aucune chaîne, aucun film, aucune série trouvée"
+                }
+                onProgress(ImportProgress.Failed(msg))
                 return null
             }
             else -> parsed.entries
@@ -277,7 +289,7 @@ object SourceImporter {
         }
 
         fun groupOf(e: M3uParser.M3uEntry, kind: PackageKind): String =
-            e.group ?: defaultPackageName(kind)
+            e.group?.ifBlank { null } ?: defaultPackageName(kind)
 
         // Package lookup/creation, in first-seen order. New provider
         // packages are appended at the end (highest sortOrder).

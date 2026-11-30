@@ -13,8 +13,8 @@ android {
         applicationId = "com.zenotv.app"
         minSdk = 23
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         // Restrict packaged native libraries to the two ARM ABIs.
         // This is what actually limits the UNIVERSAL apk: the splits
         // include() list below only limits the per-ABI split APKs.
@@ -92,22 +92,22 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.18.0")
+    implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.appcompat:appcompat:1.8.0")
-    implementation("com.google.android.material:material:1.13.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
-    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("com.google.android.material:material:1.14.0")
+    implementation("androidx.constraintlayout:constraintlayout:2.2.2")
+    implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation("androidx.activity:activity-ktx:1.13.0")
-    implementation("androidx.fragment:fragment-ktx:1.8.5")
+    implementation("androidx.fragment:fragment-ktx:1.9.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
     implementation("androidx.lifecycle:lifecycle-livedata-ktx:2.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("com.google.guava:guava:32.1.2-android")
+    implementation("com.google.guava:guava:33.8.0-android")
 
     // Media compat — NotificationCompat.MediaStyle for the playback
     // notification (framework MediaSession token).
-    implementation("androidx.media:media:1.7.0")
+    implementation("androidx.media:media:1.8.0")
 
     // Media3 — primary engine (ExoPlayer) + media session (background
     // playback + notification) + UI surface.
@@ -131,20 +131,20 @@ dependencies {
     ksp("androidx.room:room-compiler:2.8.5")
 
     // OkHttp — M3U/EPG/subtitle downloads, in-app updater, error reports.
-    implementation("com.squareup.okhttp3:okhttp:5.4.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
     // DNS-over-HTTPS (plan 12-ج): the selected DNS provider.
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.4.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.5.1")
 
     // Media3 OkHttp data source (plan 12-ج + 12-ب): ExoPlayer's HTTP
     // through OkHttp, so it uses the selected DNS + the VLC User-Agent.
     implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
 
     // Chromecast — Cast SDK (sender): cast video to TV, phone stays remote.
-    implementation("com.google.android.gms:play-services-cast-framework:21.4.0")
+    implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
 
     // SMB — LAN browsing (jcifs-ng): NAS / Windows shares / FTP roots.
-    implementation("eu.agno3.jcifs:jcifs-ng:2.1.9")
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
 }
 
 // ---------------------------------------------------------------------------

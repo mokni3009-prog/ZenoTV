@@ -1,17 +1,21 @@
 package com.zenotv.app.ui
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.KeyEvent
+import android.view.Gravity
 import android.view.SurfaceView
 import android.view.View
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -20,6 +24,9 @@ import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
 import com.zenotv.app.data.LibraryItemEntity
 import com.zenotv.app.data.PlaylistSourceEntity
+import com.zenotv.app.player.EngineRouter
+import com.zenotv.app.player.EngineState
+import com.zenotv.app.player.PlayerController
 import com.zenotv.app.player.PlaySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -40,9 +47,21 @@ class LiveTvActivity : FullScreenActivity() {
     private lateinit var packagesList: RecyclerView
     private lateinit var channelsList: RecyclerView
     private lateinit var previewSurface: SurfaceView
+    private lateinit var previewArt: ImageView
+    private lateinit var previewArtIni: TextView
     private lateinit var previewName: TextView
-    private lateinit var previewSource: TextView
     private lateinit var channelOsd: TextView
+
+    /** Clean loading / error text over the 16:9 preview window.
+     *  Created in code (the layout file belongs to the UI team).
+     *  The preview column NEVER shows the PosterArt initials
+     *  placeholder («DINO» / «DI») as a video substitute — video,
+     *  or this text state, nothing else. */
+    private lateinit var previewStatus: TextView
+    /** What the preview column shows right now. NO_STREAM sticks:
+     *  no engine state may overwrite it with a loading spinner. */
+    private enum class PreviewState { IDLE, LOADING, NO_STREAM, ERROR }
+    private var previewState = PreviewState.IDLE
 
     private var allChannels: List<LibraryItemEntity> = emptyList()
     /** Numbered visible channels (plan §36) handed to the controller
@@ -82,8 +101,9 @@ class LiveTvActivity : FullScreenActivity() {
         packagesList = findViewById(R.id.packagesList)
         channelsList = findViewById(R.id.channelsList)
         previewSurface = findViewById(R.id.previewSurface)
+        previewArt = findViewById(R.id.previewArt)
+        previewArtIni = findViewById(R.id.previewArtIni)
         previewName = findViewById(R.id.previewChannelName)
-        previewSource = findViewById(R.id.previewChannelSource)
         channelOsd = findViewById(R.id.channelOsd)
 
         packagesList.layoutManager = LinearLayoutManager(this)
@@ -91,14 +111,77 @@ class LiveTvActivity : FullScreenActivity() {
         channelsList.layoutManager = LinearLayoutManager(this)
         channelsList.adapter = channelAdapter
 
+        // Prototype search boxes carry a 🔍 icon.
+        val searchHint = "🔍 " + getString(R.string.ui_search_hint)
+        findViewById<EditText>(R.id.searchPackages).hint = searchHint
+        findViewById<EditText>(R.id.searchChannels).hint = searchHint
+
         findViewById<EditText>(R.id.searchPackages).addTextChangedListener(simpleWatcher {
             filterPackages(it)
         })
         findViewById<EditText>(R.id.searchChannels).addTextChangedListener(simpleWatcher {
             filterChannels(it)
         })
+        // Preview status text (created in code — the layout file
+        // belongs to the UI team). It sits exactly over the 16:9
+        // surface and is the ONLY non-video content ever shown in
+        // the preview column: the hue-art + initials placeholder is
+        // never shown here (it used to stay up as «DINO» / «DI»
+        // while the engine died behind it).
+        previewArt.visibility = View.GONE
+        previewArtIni.visibility = View.GONE
+        previewStatus = TextView(this).apply {
+            gravity = Gravity.CENTER
+            textSize = 15f
+            setTextColor(Color.parseColor("#93a7c9"))
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+        (previewSurface.parent as? ConstraintLayout)?.addView(
+            previewStatus,
+            ConstraintLayout.LayoutParams(0, 0).apply {
+                dimensionRatio = "H,16:9"
+                topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+                endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
+            }
+        )
+        // Engine state drives the status: Playing hides it (the
+        // video is visible), Preparing/Buffering shows
+        // « Chargement… », an engine Error shows
+        // « Lecture impossible ». GiveUp ends in Idle, so the error
+        // ALSO arrives via the events flow below.
+        lifecycleScope.launch {
+            ZenoTvApp.controller.uiState.collect { state ->
+                if (previewState == PreviewState.NO_STREAM) return@collect
+                when (state.engineState) {
+                    is EngineState.Playing -> setPreviewState(PreviewState.IDLE)
+                    is EngineState.Error -> setPreviewState(PreviewState.ERROR)
+                    is EngineState.Preparing, is EngineState.Buffering ->
+                        if (previewState == PreviewState.IDLE) {
+                            setPreviewState(PreviewState.LOADING)
+                        }
+                    else -> Unit
+                }
+            }
+        }
+        lifecycleScope.launch {
+            ZenoTvApp.controller.events.collect { ev ->
+                if (ev is PlayerController.UiEvent.Error) {
+                    if (previewState != PreviewState.NO_STREAM) {
+                        setPreviewState(PreviewState.ERROR)
+                    }
+                }
+            }
+        }
         previewSurface.setOnClickListener {
-            selectedChannel?.let { ContentStore.openPlayer(this, it, isLive = true) }
+            val item = selectedChannel ?: return@setOnClickListener
+            if (!isPlayableChannel(item)) {
+                showNoStream()
+                return@setOnClickListener
+            }
+            ContentStore.openPlayer(this, item, isLive = true)
         }
         installDoubleBackExit()
         load()
@@ -120,7 +203,7 @@ class LiveTvActivity : FullScreenActivity() {
         // Preview audio must not leak into other screens — except when
         // the full player takes over the same stream.
         if (!openingPlayer) {
-            try { ZenoTvApp.controller.pause() } catch (_: Exception) {}
+            try { ZenoTvApp.controller.pause() } catch (_: Throwable) {}
         }
     }
 
@@ -239,13 +322,20 @@ class LiveTvActivity : FullScreenActivity() {
         else {
             selectedChannel = null
             previewName.text = ""
-            previewSource.text = ""
+            setPreviewState(PreviewState.IDLE)
         }
     }
 
     private fun onChannelClick(item: LibraryItemEntity) {
         if (item.id == selectedChannel?.id) {
             // Second click on the same channel: full player, no time limit.
+            // Never open the player for a channel with no stream
+            // (the phantom «dino» row): it used to crash in the full
+            // player through the same unguarded play() path.
+            if (!isPlayableChannel(item)) {
+                showNoStream()
+                return
+            }
             openingPlayer = true
             ContentStore.openPlayer(this, item, isLive = true)
         } else {
@@ -263,12 +353,15 @@ class LiveTvActivity : FullScreenActivity() {
         submitChannels()
         previewName.text = item.title
         previewName.isSelected = true
-        previewSource.text = sourcesById[item.sourceId]?.name ?: ""
-        // Preview playback in the small 16:9 window.
-        ZenoTvApp.controller.attachSurface(previewSurface)
-        ZenoTvApp.controller.play(ContentStore.playSourceOf(item, isLive = true))
+        // The preview column NEVER shows the hue-art + initials
+        // placeholder («DINO» / green «DI» circle): video, or a clean
+        // text state. The art views stay GONE unconditionally.
+        previewArt.visibility = View.GONE
+        previewArtIni.visibility = View.GONE
         // Hand the controller the numbered channel list (plan §36):
         // the full player zaps / CH PREV / digits from this list.
+        // This runs even for an unplayable channel: the list describes
+        // browsing, not playback.
         if (channelSources.isNotEmpty()) {
             ZenoTvApp.controller.setChannelList(
                 channelSources,
@@ -283,6 +376,53 @@ class LiveTvActivity : FullScreenActivity() {
                 }
             )
         }
+        val source = ContentStore.playSourceOf(item, isLive = true)
+        if (!EngineRouter.isPlayable(source)) {
+            // Phantom row (playlist name stored as a channel, empty /
+            // scheme-less URI): show « Aucun flux » and stop any
+            // previous preview — NEVER hand the URI to an engine.
+            showNoStream()
+            return
+        }
+        // Preview playback in the small 16:9 window. Any synchronous
+        // engine failure is caught here as a last net (the controller
+        // already converts it to an error event); it must never kill
+        // the activity.
+        setPreviewState(PreviewState.LOADING)
+        try {
+            ZenoTvApp.controller.attachSurface(previewSurface)
+            ZenoTvApp.controller.play(source)
+        } catch (t: Throwable) {
+            setPreviewState(PreviewState.ERROR)
+            try { ZenoTvApp.controller.stop() } catch (_: Throwable) { }
+        }
+    }
+
+    /** True when the channel carries a stream address an engine may
+     *  be handed (see EngineRouter.isPlayableUri). */
+    private fun isPlayableChannel(item: LibraryItemEntity): Boolean =
+        EngineRouter.isPlayableUri(item.uri)
+
+    /** Show the « no stream » state and stop any previous preview
+     *  playback safely (audio must not leak from a dead channel). */
+    private fun showNoStream() {
+        try { ZenoTvApp.controller.stop() } catch (_: Throwable) { }
+        setPreviewState(PreviewState.NO_STREAM)
+    }
+
+    private fun setPreviewState(state: PreviewState) {
+        previewState = state
+        // The initials placeholder is never a video substitute.
+        previewArt.visibility = View.GONE
+        previewArtIni.visibility = View.GONE
+        previewStatus.text = when (state) {
+            PreviewState.LOADING -> getString(R.string.ui_preview_loading)
+            PreviewState.NO_STREAM -> getString(R.string.ui_preview_no_stream)
+            PreviewState.ERROR -> getString(R.string.error_play)
+            PreviewState.IDLE -> ""
+        }
+        previewStatus.visibility =
+            if (state == PreviewState.IDLE) View.GONE else View.VISIBLE
     }
 
     private fun toggleFavorite(item: LibraryItemEntity) {
@@ -302,7 +442,10 @@ class LiveTvActivity : FullScreenActivity() {
     private fun openPackageManage(name: String) {
         ManageDialog(
             this,
-            ManageDialog.Mode.Package(name, packages)
+            ManageDialog.Mode.Package(
+                name, packages,
+                allChannels.count { it.category == name }
+            )
         ) { load() }.show()
     }
 

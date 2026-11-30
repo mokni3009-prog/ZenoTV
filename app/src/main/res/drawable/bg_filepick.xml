@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Prototype .filepick: dashed border, #060f24 fill, radius 11px. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#060f24"/>
+    <corners android:radius="11dp"/>
+    <stroke android:width="1dp" android:color="#666EB4FF"
+        android:dashWidth="6dp" android:dashGap="4dp"/>
+</shape>

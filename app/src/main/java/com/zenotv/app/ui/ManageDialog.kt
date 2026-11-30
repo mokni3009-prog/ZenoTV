@@ -37,7 +37,12 @@ class ManageDialog(
 ) : Dialog(context) {
 
     sealed class Mode {
-        data class Package(val name: String, val packages: List<String>) : Mode()
+        data class Package(
+            val name: String,
+            val packages: List<String>,
+            val channelCount: Int = 0
+        ) : Mode()
+
         data class Channel(
             val channel: LibraryItemEntity,
             val packageName: String,
@@ -45,7 +50,11 @@ class ManageDialog(
             val packages: List<String>
         ) : Mode()
 
-        data class VodPackage(val name: String, val packages: List<String>) : Mode()
+        data class VodPackage(
+            val name: String,
+            val packages: List<String>,
+            val titleCount: Int = 0
+        ) : Mode()
     }
 
     private lateinit var optionsBox: LinearLayout
@@ -53,6 +62,8 @@ class ManageDialog(
     private lateinit var btnUp: Button
     private lateinit var btnDown: Button
     private lateinit var btnOk: Button
+    private lateinit var btnCancel: Button
+    private lateinit var btnClose: Button
     private var pendingApply: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,44 +74,75 @@ class ManageDialog(
         btnUp = findViewById(R.id.btnManageUp)
         btnDown = findViewById(R.id.btnManageDown)
         btnOk = findViewById(R.id.btnManageOk)
-        findViewById<View>(R.id.btnManageCancel).setOnClickListener { dismiss() }
+        btnCancel = findViewById(R.id.btnManageCancel)
+        btnClose = findViewById(R.id.btnManageClose)
+        btnCancel.setOnClickListener { dismiss() }
+        btnClose.setOnClickListener { dismiss() }
         btnOk.setOnClickListener {
             pendingApply?.invoke()
             dismiss()
             onApplied()
         }
+        // Prototype .mgmt-panel: the title is the item name, the cyan
+        // subtitle is its counts; the footer shows «Fermer» while the
+        // option list is shown (Cancel/OK appear only inside a
+        // sub-panel, after an option is picked).
+        showOptionsFooter()
         val title = findViewById<TextView>(R.id.manageTitle)
         val subtitle = findViewById<TextView>(R.id.manageSubtitle)
         when (val m = mode) {
             is Mode.Package -> {
-                title.setText(R.string.ui_manage_package)
-                subtitle.text = m.name
-                addOption(context.getString(R.string.ui_manage_hide)) { showHidePackages(m.packages) }
-                addOption(context.getString(R.string.ui_manage_reorder)) { showReorderPackages(m.packages) }
-                addOption(context.getString(R.string.ui_manage_lock)) { showLockPackage(m.name) }
-                addOption(context.getString(R.string.ui_manage_show_hidden)) { showHiddenPackages() }
-                addOption(context.getString(R.string.ui_manage_add_package)) { showAddPackage() }
-                addOption(context.getString(R.string.ui_manage_delete_package)) { showDeletePackage(m.name) }
+                title.text = m.name
+                subtitle.text = context.getString(
+                    R.string.ui_manage_package_subtitle, m.channelCount
+                )
+                addOption(context.getString(R.string.ui_manage_hide_packages)) { showHidePackages(m.packages) }
+                addOption(context.getString(R.string.ui_manage_reorder_packages)) { showReorderPackages(m.packages) }
+                addOption(context.getString(R.string.ui_manage_lock_package)) { showLockPackage(m.name) }
+                addOption(context.getString(R.string.ui_manage_show_hidden_packages)) { showHiddenPackages() }
+                addOption(context.getString(R.string.ui_manage_new_list)) { showAddPackage() }
             }
             is Mode.Channel -> {
-                title.setText(R.string.ui_manage_channel)
-                subtitle.text = m.channel.title
+                title.text = m.channel.title
+                subtitle.text = context.getString(
+                    R.string.ui_manage_channel_subtitle, m.packageName
+                )
                 addOption(context.getString(R.string.ui_manage_move)) { showMoveChannel(m) }
-                addOption(context.getString(R.string.ui_manage_hide)) { showHideChannels(m) }
-                addOption(context.getString(R.string.ui_manage_reorder)) { showReorderChannels(m) }
-                addOption(context.getString(R.string.ui_manage_show_hidden)) { showHiddenChannels(m) }
+                addOption(context.getString(R.string.ui_manage_hide_channel)) { showHideChannels(m) }
+                addOption(context.getString(R.string.ui_manage_reorder_channels)) { showReorderChannels(m) }
+                addOption(context.getString(R.string.ui_manage_show_hidden_channels)) { showHiddenChannels(m) }
+                addOption(context.getString(R.string.ui_manage_new_list)) { showAddPackage() }
             }
             is Mode.VodPackage -> {
-                title.setText(R.string.ui_manage_vod_package)
-                subtitle.text = m.name
-                addOption(context.getString(R.string.ui_manage_reorder)) { showReorderPackages(m.packages) }
-                addOption(context.getString(R.string.ui_manage_hide)) { showHidePackages(m.packages) }
-                addOption(context.getString(R.string.ui_manage_show_hidden)) { showHiddenPackages() }
-                addOption(context.getString(R.string.ui_manage_lock)) { showLockPackage(m.name) }
+                title.text = m.name
+                subtitle.text = context.getString(
+                    R.string.ui_manage_vod_subtitle, m.titleCount
+                )
+                addOption(context.getString(R.string.ui_manage_reorder_packages)) { showReorderPackages(m.packages) }
+                addOption(context.getString(R.string.ui_manage_hide_packages)) { showHidePackages(m.packages) }
+                addOption(context.getString(R.string.ui_manage_show_hidden_packages)) { showHiddenPackages() }
+                addOption(context.getString(R.string.ui_manage_lock_package)) { showLockPackage(m.name) }
+                addOption(context.getString(R.string.ui_manage_new_list)) { showAddPackage() }
             }
         }
         // First focus: first option.
         optionsBox.post { (optionsBox.getChildAt(0) as? View)?.requestFocus() }
+    }
+
+    /** Footer while the option list is shown: only «Fermer». */
+    private fun showOptionsFooter() {
+        btnClose.visibility = View.VISIBLE
+        btnCancel.visibility = View.GONE
+        btnOk.visibility = View.GONE
+        btnUp.visibility = View.GONE
+        btnDown.visibility = View.GONE
+    }
+
+    /** Footer inside a sub-panel: Cancel / OK (+ Up / Down for reorder). */
+    private fun showPanelFooter() {
+        btnClose.visibility = View.GONE
+        btnCancel.visibility = View.VISIBLE
+        btnOk.visibility = View.VISIBLE
     }
 
     override fun show() {
@@ -123,7 +165,7 @@ class ManageDialog(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 UiTheme.dp(context, 48)
             ).apply { topMargin = UiTheme.dp(context, 4); bottomMargin = UiTheme.dp(context, 4) }
-            setBackgroundResource(R.drawable.bg_chip)
+            setBackgroundResource(R.drawable.bg_mgmt_opt)
             setTextColor(UiTheme.textInt)
             isFocusable = true
             setOnClickListener { onClick() }
@@ -136,6 +178,7 @@ class ManageDialog(
         btnUp.visibility = View.GONE
         btnDown.visibility = View.GONE
         pendingApply = null
+        showPanelFooter()
     }
 
     private fun checkList(

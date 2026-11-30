@@ -287,6 +287,14 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
         lastPositionMs = 0L
         // Live resumes at the live edge, never at a stored position.
         pendingStartMs = if (source.isLive) 0L else startPositionMs.coerceAtLeast(0L)
+        // Crash guard (preview crash 2026-11-30): never initialise
+        // libmpv for an unplayable URI — report it, do not throw.
+        if (!EngineRouter.isPlayable(source)) {
+            val msg = "No playable stream"
+            _state.value = EngineState.Error(PlaybackError.SOURCE_NOT_FOUND, msg)
+            _events.tryEmit(EngineEvent.Error(PlaybackError.SOURCE_NOT_FOUND, msg))
+            return
+        }
         try {
             NativeLibs.ensureLoaded()
         } catch (e: UnsatisfiedLinkError) {
@@ -357,8 +365,13 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
             applyPendingSpeedVolume()
             MPVLib.command(arrayOf("loadfile", source.uri))
             startPositionLoop()
-        } catch (e: Exception) {
-            val msg = "mpv: ${e.message ?: "init failed"}"
+        } catch (t: Throwable) {
+            // Was `catch (e: Exception)`: every MPVLib call is JNI,
+            // so a missing native method throws UnsatisfiedLinkError
+            // (an Error) — it used to escape prepare() uncaught and
+            // kill the whole app. Now it is an engine error for the
+            // chain, then an honest « Lecture impossible ».
+            val msg = "mpv: ${t.message ?: "init failed"}"
             _state.value = EngineState.Error(PlaybackError.ENGINE_CRASH, msg)
             _events.tryEmit(EngineEvent.Error(PlaybackError.ENGINE_CRASH, msg))
         }
@@ -368,7 +381,7 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
         try {
             val surface = view.holder.surface
             if (surface.isValid) MPVLib.attachSurface(surface)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // Surface not ready yet — the controller re-attaches.
         }
     }
@@ -425,13 +438,13 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
         created = false
         released = true
         stopping = true
-        try { MPVLib.removeObserver(observer) } catch (_: Exception) {}
-        try { MPVLib.detachSurface() } catch (_: Exception) {}
+        try { MPVLib.removeObserver(observer) } catch (_: Throwable) {}
+        try { MPVLib.detachSurface() } catch (_: Throwable) {}
         // Shutdown order (plan §13): stop events -> stop -> detach ->
         // release native -> confirm. destroy() ends the mpv instance;
         // the .so mapping itself stays (see class doc, honest limit).
-        try { MPVLib.command(arrayOf("stop")) } catch (_: Exception) {}
-        try { MPVLib.destroy() } catch (_: Exception) {}
+        try { MPVLib.command(arrayOf("stop")) } catch (_: Throwable) {}
+        try { MPVLib.destroy() } catch (_: Throwable) {}
     }
 
     override fun seekTo(positionMs: Long) {
@@ -543,13 +556,15 @@ object MpvProbe {
         return try {
             val engine = MpvEngine(context)
             // Touch the loader only: create/destroy without a surface.
+            // The URI must pass the playable-URI gate (an empty URI
+            // now returns early without initialising mpv): /dev/null
+            // fails to load, which is expected — what we check is
+            // that the native libraries loaded and mpv initialised
+            // instead of crashing on link errors.
             engine.prepare(
-                PlaySource(id = "probe", title = "probe", uri = ""),
+                PlaySource(id = "probe", title = "probe", uri = "file:///dev/null"),
                 0L
             )
-            // An empty URI fails to load — that is expected; what we
-            // check is that the native libraries loaded and mpv
-            // initialised instead of crashing on link errors.
             engine.release()
             true to "libmpv chargé, instance créée/détruite"
         } catch (e: UnsatisfiedLinkError) {

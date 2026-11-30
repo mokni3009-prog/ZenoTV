@@ -5,7 +5,8 @@ import com.zenotv.app.VlcUserAgent
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,7 +14,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Error reporter (plan §20, from v1.0.0) — mirrors Zeno Play's client.
@@ -31,15 +35,44 @@ import java.util.concurrent.TimeUnit
  * is ever sent. The FULL trace is always kept in the on-device log
  * (Logs/zeno-tv.log) — scrubbing applies to SENDING only.
  *
- * RELIABILITY — Zeno Player v1.0.1 lesson, applied from v1.0.0 here:
- *  - the crash handler ALWAYS saves the crash to Logs/zeno-tv.log,
- *  - the report is persisted to a local queue FIRST, then sent; if the
- *    send fails (dying process, no network), the queued report is
- *    flushed on the next app start ([flushPendingReports]),
- *  - a "previous session ended while the player service was active"
- *    marker ([PlaybackService] writes it, [checkPreviousSession]
- *    reads it) catches crashes inside the video engine / native code
- *    that the exception handler never sees.
+ * RELIABILITY — why reports never arrived (diagnosed 2026-11-30,
+ * server count stuck at 39, last report the self-test):
+ *  1. [flushPendingReports] ran SYNCHRONOUSLY on the main thread from
+ *     Application.onCreate and did blocking network I/O there.
+ *     Android throws NetworkOnMainThreadException for network on the
+ *     main thread (targetSdk 36), so every flush failed instantly,
+ *     the exception was swallowed by sendPayload's try/catch, and
+ *     every queued report stayed queued — forever, on every start.
+ *  2. The crash handler tried a synchronous network send ([sendSync],
+ *     deleted 2026-11-30) from the crashing thread: on a main-thread
+ *     crash — the common case, e.g. the crash right after login —
+ *     that is the same NetworkOnMainThreadException, so the send
+ *     failed too. The report only survived because it was enqueued
+ *     to disk first — and then could never drain, per (1).
+ *  3. The self-test report DID arrive because [report] sends from a
+ *     Dispatchers.IO coroutine (background thread: network allowed).
+ *     Background sends work; main-thread sends never did.
+ *  4. The previous-session marker only covers crashes DURING PLAYBACK
+ *     (written by the PlaybackService while an item is loaded). The
+ *     crash on the coach's phone happened right after login, before
+ *     any playback — no marker, no report. The generic session flag
+ *     ([ZenoTvApp.SessionTracker] + [reportPreviousSessionCrashed])
+ *     covers that case now.
+ *  5. The flush and the async [report] rewrote the same queue file
+ *     concurrently with no shared lock — a startup race could lose
+ *     reports.
+ *
+ * The fixed model (2026-11-30):
+ *  - crash path: write the log + enqueue the report to disk
+ *    SYNCHRONOUSLY (with fsync) and NOTHING else — no network wait
+ *    while the process is dying;
+ *  - ALL network runs on one single-thread background dispatcher
+ *    ([ioScope]): [flushPendingReports] only launches work there and
+ *    returns immediately, so onCreate never blocks and never touches
+ *    the network on the main thread;
+ *  - the queue file is only ever mutated under [queueLock], and the
+ *    flush re-reads the file before removing sent lines, so reports
+ *    enqueued during a flush are never lost.
  */
 object ErrorReporter {
 
@@ -54,6 +87,28 @@ object ErrorReporter {
      *  ONLY — engine, live/VOD, timestamp. Never a title or a URL. */
     private const val SESSION_MARKER_FILE = "playback-session.marker"
 
+    /** All network + queue read-modify-write work runs here, on ONE
+     *  background thread — never on the main thread, never in
+     *  parallel with itself. */
+    private val ioScope = CoroutineScope(
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "zeno-tv-report-io").apply { isDaemon = true }
+        }.asCoroutineDispatcher() + SupervisorJob()
+    )
+
+    /** Guards every queue-file mutation (enqueue / remove / flush
+     *  rewrite). The lock is NEVER held across network I/O: the
+     *  crash-path enqueue must not wait behind a slow send. */
+    private val queueLock = Any()
+
+    /** True while a flush is running; a second flush request is
+     *  skipped (the running one re-checks the queue before it ends). */
+    private val flushInFlight = AtomicBoolean(false)
+
+    /** True once [installCrashHandler] has run — installing twice
+     *  would chain the handler to itself and double-report. */
+    private val handlerInstalled = AtomicBoolean(false)
+
     private val http = OkHttpClient.Builder()
         .addInterceptor(VlcUserAgent.userAgentInterceptor())
         .dns(DnsConfig.currentDns)
@@ -67,17 +122,32 @@ object ErrorReporter {
         appVersion = version
     }
 
+    /** Reporting is ON by default, opt-out in Settings. Read through
+     *  runCatching so the crash handler can be installed BEFORE
+     *  Prefs.init (see ZenoTvApp.onCreate): if Prefs is not ready
+     *  yet, reporting defaults to ON rather than throwing inside
+     *  the handler. Never throws. */
+    private fun reportingEnabled(): Boolean =
+        runCatching { com.zenotv.app.Prefs.errorReporting }.getOrDefault(true)
+
     /**
      * Global crash handler (real, from v1.0.0 — not a comment claiming
      * one): (a) ALWAYS saves the full stack trace to Logs/zeno-tv.log
      * on the device (no network, no privacy issue), (b) persists the
-     * scrubbed report to the local queue and tries to send it
-     * synchronously with short timeouts (the process is dying, an
-     * async coroutine would never finish), (c) chains to the previous
-     * default handler so the system still shows the crash dialog.
-     * Reporting is ON by default, opt-out in Settings.
+     * scrubbed report to the local queue SYNCHRONOUSLY with fsync —
+     * the process is dying, so the disk write is the whole delivery
+     * guarantee; there is deliberately NO network send here (on the
+     * main thread it throws NetworkOnMainThreadException, and on any
+     * thread the process can die mid-send — that is exactly how
+     * reports were lost before), (c) chains to the previous default
+     * handler so the system still shows the crash dialog. The queued
+     * report is flushed in the background on the next app start.
+     *
+     * Install this FIRST in Application.onCreate, before any other
+     * initialisation — any code that runs before it is unprotected.
      */
     fun installCrashHandler(context: Context) {
+        if (!handlerInstalled.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, t ->
@@ -89,15 +159,16 @@ object ErrorReporter {
             } catch (_: Exception) {
             }
             try {
-                if (com.zenotv.app.Prefs.errorReporting) {
+                if (reportingEnabled()) {
                     val payload = buildPayload(
                         "crash",
                         t.message ?: t.javaClass.simpleName,
                         t.stackTraceToString()
                     )
                     if (payload != null) {
+                        // Synchronous, fsync'd — must complete before
+                        // the process dies. No network here, ever.
                         enqueue(appContext, payload)
-                        sendSync(payload)
                     } else {
                         com.zenotv.app.data.DeviceStorage.writeLog(
                             appContext, "crash",
@@ -108,25 +179,6 @@ object ErrorReporter {
             } catch (_: Exception) {
             }
             previous?.uncaughtException(thread, t)
-        }
-    }
-
-    /** Blocking POST with short timeouts (crash path only — the
-     *  process is dying, waiting is pointless). Never throws. */
-    private fun sendSync(payload: JSONObject): Boolean {
-        return try {
-            val client = OkHttpClient.Builder()
-                .addInterceptor(VlcUserAgent.userAgentInterceptor())
-                .dns(DnsConfig.currentDns)
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(5, TimeUnit.SECONDS)
-                .build()
-            val body = payload.toString()
-                .toRequestBody("application/json".toMediaType())
-            val req = Request.Builder().url(ENDPOINT).post(body).build()
-            client.newCall(req).execute().use { resp -> resp.isSuccessful }
-        } catch (_: Exception) {
-            false
         }
     }
 
@@ -166,7 +218,7 @@ object ErrorReporter {
         stackTrace: String? = null,
         extra: Map<String, String> = emptyMap()
     ) {
-        if (!com.zenotv.app.Prefs.errorReporting) return
+        if (!reportingEnabled()) return
         val payload = buildPayload(type, message, stackTrace, extra) ?: run {
             // Rejected: user data survived scrubbing. Keep the fact
             // in the local log only — never send it.
@@ -179,13 +231,15 @@ object ErrorReporter {
             }
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
-            enqueue(context.applicationContext, payload)
-            if (!sendPayload(payload)) {
-                // Stays queued — flushed on the next app start.
-            } else {
-                removeFromQueue(context.applicationContext, payload)
+        // Serial background dispatcher: network is allowed here, and
+        // queue mutations stay serialised with the flush.
+        ioScope.launch {
+            val appContext = context.applicationContext
+            enqueue(appContext, payload)
+            if (sendPayload(payload)) {
+                removeFromQueue(appContext, payload)
             }
+            // On failure it stays queued — flushed on the next start.
         }
     }
 
@@ -197,6 +251,41 @@ object ErrorReporter {
         )
     }
 
+    /**
+     * "Previous session crashed" (generic session flag, NOT the
+     * playback marker — see [checkPreviousSession]): the last run
+     * was still in the foreground when it died, so it never exited
+     * cleanly. Called from Application.onCreate on the main thread:
+     * the enqueue is disk-only (synchronous, safe), the send is
+     * handed to [flushPendingReports] in the background.
+     * Technical context ONLY: last Activity class name (e.g.
+     * "LiveTvActivity"), session age, app version + SDK (already in
+     * every payload). Never a title, a URL or any user text.
+     */
+    fun reportPreviousSessionCrashed(
+        context: Context,
+        lastActivity: String,
+        prevStartedAt: Long
+    ) {
+        if (!reportingEnabled()) return
+        val ageSec = if (prevStartedAt > 0) {
+            (System.currentTimeMillis() - prevStartedAt) / 1000
+        } else {
+            -1
+        }
+        val payload = buildPayload(
+            "prev-session-crashed",
+            "Previous session ended while in foreground (no clean exit)",
+            null,
+            mapOf(
+                "lastActivity" to lastActivity,
+                "prevSessionAgeSec" to ageSec.toString()
+            )
+        ) ?: return
+        enqueue(context.applicationContext, payload)
+        flushPendingReports(context)
+    }
+
     // ------------------------------------------------------------------
     // Pending-report queue (private files dir — never leaves the device
     // except as a scrubbed report to the crash endpoint).
@@ -205,27 +294,52 @@ object ErrorReporter {
     private fun queueFile(context: Context): File =
         File(context.applicationContext.filesDir, QUEUE_FILE)
 
-    @Synchronized
+    /** Synchronous append + fsync: the crash path relies on this
+     *  being durable BEFORE the dying process is killed. Never
+     *  throws. Safe to call from any thread (including the main
+     *  thread — disk only, no network). */
     private fun enqueue(context: Context, payload: JSONObject) {
-        try {
-            queueFile(context).appendText(payload.toString() + "\n")
-        } catch (_: Exception) {
+        synchronized(queueLock) {
+            try {
+                val file = queueFile(context)
+                FileOutputStream(file, true).use { out ->
+                    out.write((payload.toString() + "\n").toByteArray(Charsets.UTF_8))
+                    out.flush()
+                    out.fd.sync()
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
-    @Synchronized
+    /** Remove ONE occurrence of [payload] from the queue (a report
+     *  that was just sent). Re-reads the file under the lock, so
+     *  reports enqueued concurrently are preserved. Never throws.
+     *  Call only from [ioScope]. */
     private fun removeFromQueue(context: Context, payload: JSONObject) {
+        synchronized(queueLock) {
+            removeLines(context, listOf(payload.toString()))
+        }
+    }
+
+    /** Remove one occurrence of each line in [lines] from the queue
+     *  file, reading the CURRENT content (reports enqueued after the
+     *  flush started are kept). Caller must hold [queueLock]. */
+    private fun removeLines(context: Context, lines: List<String>) {
         try {
             val file = queueFile(context)
-            if (!file.exists()) return
-            val wanted = payload.toString()
-            val remaining = file.readLines().filter { it != wanted }
+            if (!file.exists() || lines.isEmpty()) return
+            val remaining = file.readLines().filter { it.isNotBlank() }.toMutableList()
+            for (line in lines) remaining.remove(line) // first occurrence only
             if (remaining.isEmpty()) file.delete()
             else file.writeText(remaining.joinToString("\n", postfix = "\n"))
         } catch (_: Exception) {
         }
     }
 
+    /** Blocking POST. Background thread ONLY — never call this from
+     *  the main thread (NetworkOnMainThreadException) or from the
+     *  crash handler (dying process). Never throws. */
     private fun sendPayload(payload: JSONObject): Boolean {
         return try {
             val body = payload.toString()
@@ -238,29 +352,48 @@ object ErrorReporter {
     }
 
     /**
-     * Flush the pending queue (call on app start). Sends every queued
-     * scrubbed report; reports that still fail stay queued for the
-     * next start. Never throws.
+     * Flush the pending queue (call on app start). Returns
+     * IMMEDIATELY — all work runs on the background [ioScope], so
+     * this is safe to call from Application.onCreate on the main
+     * thread (the old synchronous version did network on the main
+     * thread and could never succeed). Sends every queued scrubbed
+     * report; reports that still fail stay queued for the next
+     * start. A second call while a flush is running is skipped.
+     * Never throws.
      */
     fun flushPendingReports(context: Context) {
-        if (!com.zenotv.app.Prefs.errorReporting) return
-        try {
-            val file = queueFile(context)
-            if (!file.exists()) return
-            val lines = file.readLines().filter { it.isNotBlank() }
-            val remaining = mutableListOf<String>()
-            for (line in lines) {
-                val payload = try {
-                    JSONObject(line)
-                } catch (_: Exception) {
-                    null
+        if (!reportingEnabled()) return
+        if (!flushInFlight.compareAndSet(false, true)) return
+        ioScope.launch {
+            try {
+                val appContext = context.applicationContext
+                var pass = 0
+                while (pass < 3) {
+                    pass++
+                    val lines = synchronized(queueLock) {
+                        val file = queueFile(appContext)
+                        if (!file.exists()) emptyList()
+                        else file.readLines().filter { it.isNotBlank() }
+                    }
+                    if (lines.isEmpty()) break
+                    val sent = mutableListOf<String>()
+                    for (line in lines) {
+                        val payload = try {
+                            JSONObject(line)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        // Corrupt line: mark sent so it is dropped
+                        // instead of retried on every start.
+                        if (payload == null || sendPayload(payload)) sent += line
+                    }
+                    synchronized(queueLock) { removeLines(appContext, sent) }
+                    if (sent.size < lines.size) break // rest failed: retry next start
                 }
-                if (payload == null) continue // corrupt line: drop it
-                if (!sendPayload(payload)) remaining += line
+            } catch (_: Exception) {
+            } finally {
+                flushInFlight.set(false)
             }
-            if (remaining.isEmpty()) file.delete()
-            else file.writeText(remaining.joinToString("\n", postfix = "\n"))
-        } catch (_: Exception) {
         }
     }
 
@@ -296,7 +429,9 @@ object ErrorReporter {
      * Call on app start: if the marker is present, the previous session
      * ended while playback was active (crash inside the video engine /
      * native code, or a kill) — send that scrubbed context, then clear
-     * the marker. Never throws.
+     * the marker. Never throws. This only covers playback; crashes
+     * elsewhere (login, library, …) are covered by the generic
+     * session flag — [reportPreviousSessionCrashed].
      */
     fun checkPreviousSession(context: Context) {
         try {
@@ -304,7 +439,7 @@ object ErrorReporter {
             if (!marker.exists()) return
             val raw = marker.readText().trim()
             marker.delete()
-            if (!com.zenotv.app.Prefs.errorReporting) return
+            if (!reportingEnabled()) return
             val engine = Regex("engine=([^;]+)").find(raw)?.groupValues?.get(1) ?: "unknown"
             val isLive = raw.contains("live=true")
             val startedAt = Regex("startedAt=(\\d+)").find(raw)

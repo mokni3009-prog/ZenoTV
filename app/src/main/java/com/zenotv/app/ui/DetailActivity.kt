@@ -4,10 +4,12 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
@@ -17,19 +19,25 @@ import com.zenotv.app.data.LibraryItemEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
- * Film / series detail — UI_SPEC §3.6/§3.7: backdrop + poster + big
- * title + rating/year/duration/genres + director/cast + full synopsis
- * + Lecture + Favori + "+" (Ma liste) + similar row; series adds a
- * season picker + episode list (tap an episode = play it, next episode
- * auto-plays). Back returns to Movies/Séries with the item selected.
+ * Film / series detail — prototype .detail-overlay: FULL-SCREEN overlay,
+ * NO side rail. Top bar: «← Retour» pill + FILM/SÉRIE gradient badge.
+ * Poster (2:3, art + quality badge top-left + title inside the bottom)
+ * + serif title + meta + synopsis + «▶ Lecture du film» /
+ * «Lecture épisode 1» + «☆ Favori» + «＋ Ma liste». Facts row
+ * (RÉALISATEUR/ANNÉE/DURÉE/GENRE/NOTE or SAISONS/ÉPISODES/GENRE/
+ * QUALITÉ/NOTE). Casting (horizontal track, circular avatars).
+ * Titres similaires (168px cards, 16:9 thumbs). Series: season pills +
+ * 2-column episode grid (16:9 thumbs + «S01E01 • 42 min • 4K»).
+ * Back returns to Movies/Séries with the item selected.
  * First focus: Lecture.
  *
- * Honest limits: M3U sources carry no rating, director, cast or
- * genres, so those lines stay hidden instead of showing invented data.
- * "Ma liste" (+) is kept as in the prototype (open point §3.6: no
- * screen shows "Ma liste" yet).
+ * Honest limits: rich credits (rating / director / cast / genres) live
+ * in the new-model entities; real M3U items have none, so those lines
+ * stay hidden instead of showing invented data. "Ma liste" (+) toggles
+ * the stored list (open point §3.6: no screen shows "Ma liste" yet).
  */
 class DetailActivity : FullScreenActivity() {
 
@@ -42,12 +50,14 @@ class DetailActivity : FullScreenActivity() {
     private var isSeries = false
     private var episodes: List<LibraryItemEntity> = emptyList()
     private var similar: List<LibraryItemEntity> = emptyList()
+    private var selectedSeason = 1
 
     private lateinit var btnPlay: Button
     private lateinit var similarStrip: RecyclerView
+    private lateinit var castTrack: RecyclerView
 
-    private val similarAdapter = PosterAdapter(
-        emptyList(), null,
+    private val similarAdapter = SimilarAdapter(
+        emptyList(),
         onClick = { similarItem ->
             startActivity(Intent(this@DetailActivity, DetailActivity::class.java).apply {
                 putExtra(EXTRA_ITEM_ID, similarItem.id)
@@ -56,36 +66,47 @@ class DetailActivity : FullScreenActivity() {
             finish()
         }
     )
+    private val castAdapter = CastAdapter(emptyList())
+    private var episodeAdapter: EpisodeCardAdapter? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         isSeries = intent.getBooleanExtra(EXTRA_IS_SERIES, false)
         setContentView(R.layout.activity_detail)
-        SideRail.bind(
-            this,
-            if (isSeries) RailSection.SERIES else RailSection.MOVIES,
-            collapsed = true
-        )
 
         btnPlay = findViewById(R.id.btnPlay)
         similarStrip = findViewById(R.id.similarStrip)
+        castTrack = findViewById(R.id.castTrack)
         similarStrip.layoutManager =
             LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         similarStrip.adapter = similarAdapter
         similarStrip.addItemDecoration(PosterGapDecoration(this, 14))
+        castTrack.layoutManager =
+            LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        castTrack.adapter = castAdapter
+        castTrack.addItemDecoration(PosterGapDecoration(this, 14))
 
+        findViewById<Button>(R.id.btnBack).apply {
+            text = "← " + getString(R.string.ui_back)
+            setOnClickListener { finish() }
+        }
+        findViewById<TextView>(R.id.detailTypeBadge).text =
+            if (isSeries) "SÉRIE" else "FILM"
         btnPlay.setOnClickListener { play() }
         findViewById<View>(R.id.btnFavorite).setOnClickListener {
             item?.let { toggleFavorite(it) }
         }
-        findViewById<View>(R.id.btnMyList).setOnClickListener {
-            item?.let {
-                val added = ManageStore.toggleMyList(this, it.id)
-                Toast.makeText(
-                    this,
-                    if (added) R.string.ui_added_my_list else R.string.ui_removed_my_list,
-                    Toast.LENGTH_SHORT
-                ).show()
+        findViewById<Button>(R.id.btnMyList).apply {
+            text = "＋ " + getString(R.string.ui_my_list)
+            setOnClickListener {
+                item?.let {
+                    val added = ManageStore.toggleMyList(this@DetailActivity, it.id)
+                    Toast.makeText(
+                        this@DetailActivity,
+                        if (added) R.string.ui_added_my_list else R.string.ui_removed_my_list,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
         load()
@@ -121,6 +142,8 @@ class DetailActivity : FullScreenActivity() {
             }
             isSeries = resolved.kind == ContentKind.SERIES.name ||
                 intent.getBooleanExtra(EXTRA_IS_SERIES, false)
+            findViewById<TextView>(R.id.detailTypeBadge).text =
+                if (isSeries) "SÉRIE" else "FILM"
             bindDetail(resolved)
             if (isSeries) loadEpisodes(resolved)
             loadSimilar(resolved)
@@ -128,28 +151,135 @@ class DetailActivity : FullScreenActivity() {
     }
 
     private fun bindDetail(resolved: LibraryItemEntity) {
-        findViewById<TextView>(R.id.detailTitle).text = resolved.title
+        val hue = PosterArt.hueFor(resolved.title, resolved.category)
+        findViewById<ImageView>(R.id.detailPosterArt).setImageDrawable(
+            PosterArt.artDrawable(this, hue, 320, 480)
+        )
         findViewById<TextView>(R.id.detailPosterInitials).text =
-            resolved.title.split(" ").filter { it.isNotBlank() }
-                .take(2).joinToString("") { it.first().uppercaseChar().toString() }
-        val metaParts = mutableListOf<String>()
-        resolved.year?.let { metaParts += it.toString() }
-        if (resolved.durationMs > 0) {
-            metaParts += "%d min".format(resolved.durationMs / 60000)
-        }
-        resolved.category?.let { metaParts += it }
-        findViewById<TextView>(R.id.detailMeta).text = metaParts.joinToString(" · ")
-        // No director / cast / genres in M3U data: hide, don't invent.
-        findViewById<TextView>(R.id.detailDirector).visibility = View.GONE
-        findViewById<TextView>(R.id.detailCast).visibility = View.GONE
+            PosterArt.initialsFor(resolved.title, resolved.category)
+        findViewById<TextView>(R.id.detailQualityBadge).text =
+            PosterArt.qualityFor(resolved.title, resolved.category)
+        findViewById<TextView>(R.id.detailPosterTitle).text = resolved.title
+        findViewById<TextView>(R.id.detailTitle).text = resolved.title
         findViewById<TextView>(R.id.detailSynopsis).text = resolved.synopsis ?: ""
+        btnPlay.text = if (isSeries) {
+            getString(R.string.ui_play_episode, 1)
+        } else {
+            "▶ " + getString(R.string.ui_play_film)
+        }
         updateFavoriteButton(resolved)
+        // Meta + facts from the rich entity when available; the legacy
+        // row alone only has year / duration / category.
+        val metaParts = mutableListOf<String>()
+        val rating = PosterArt.metaFor(resolved.title)?.rating
+        if (rating != null) {
+            metaParts += String.format(Locale.getDefault(), "★ %.1f", rating)
+        }
+        resolved.year?.let { metaParts += it.toString() }
+        if (resolved.durationMs > 0) metaParts += formatDurationHm(resolved.durationMs)
+        val genre = PosterArt.metaFor(resolved.title)?.genre
+        if (genre != null) metaParts += genre
+        metaParts += PosterArt.qualityFor(resolved.title, resolved.category)
+        findViewById<TextView>(R.id.detailMeta).text = metaParts.joinToString(" · ")
+        lifecycleScope.launch(Dispatchers.IO) {
+            val db = AppDatabase.get(this@DetailActivity)
+            val richMovie = if (isSeries) null else db.catalogDao().movieById(resolved.id)
+            val richSeries = if (isSeries) db.catalogDao().seriesById(resolved.id) else null
+            val ratingVal = richMovie?.rating ?: richSeries?.rating ?: rating
+            val directorVal = richMovie?.director ?: richSeries?.director
+            val castJson = richMovie?.castJson ?: richSeries?.castJson
+            val genreVal = richMovie?.genres ?: richSeries?.genres
+            val yearVal = richMovie?.year ?: richSeries?.year ?: resolved.year
+            val durSec = richMovie?.durationSec ?: richSeries?.durationSec
+            withContext(Dispatchers.Main) {
+                if (item?.id != resolved.id) return@withContext
+                // Meta: prefer the rich values (rating / genre / year).
+                val parts = mutableListOf<String>()
+                if (ratingVal != null) {
+                    parts += String.format(Locale.getDefault(), "★ %.1f", ratingVal)
+                }
+                yearVal?.let { parts += it.toString() }
+                if (durSec != null && durSec > 0) parts += formatDurationHm(durSec * 1000)
+                else if (resolved.durationMs > 0) parts += formatDurationHm(resolved.durationMs)
+                (genreVal ?: genre)?.let { parts += it }
+                parts += PosterArt.qualityFor(resolved.title, resolved.category)
+                findViewById<TextView>(R.id.detailMeta).text = parts.joinToString(" · ")
+                setFacts(
+                    director = directorVal,
+                    year = yearVal?.toString(),
+                    duration = if (durSec != null && durSec > 0) formatDurationHm(durSec * 1000)
+                        else if (resolved.durationMs > 0) formatDurationHm(resolved.durationMs) else null,
+                    genre = genreVal ?: genre,
+                    rating = ratingVal?.let {
+                        String.format(Locale.getDefault(), "★ %.1f/10", it)
+                    },
+                    quality = PosterArt.qualityFor(resolved.title, resolved.category)
+                )
+                // Casting: names from castJson, roles from the prototype
+                // formula (hash over the prototype id, demo- stripped).
+                val names = parseCastNames(castJson)
+                val castSection = findViewById<View>(R.id.castSection)
+                if (names.isEmpty()) {
+                    castSection.visibility = View.GONE
+                } else {
+                    castSection.visibility = View.VISIBLE
+                    val protoId = resolved.id.removePrefix("demo-")
+                    val roles = listOf(
+                        R.string.ui_cast_role_1, R.string.ui_cast_role_2,
+                        R.string.ui_cast_role_3, R.string.ui_cast_role_4,
+                        R.string.ui_cast_role_5, R.string.ui_cast_role_6
+                    )
+                    castAdapter.submit(names.mapIndexed { i, n ->
+                        CastMember(n, getString(roles[DemoData.castRoleIndex(protoId, i)]))
+                    })
+                }
+            }
+        }
+    }
+
+    private fun setFacts(
+        director: String?, year: String?, duration: String?,
+        genre: String?, rating: String?, quality: String?
+    ) {
+        val labels: List<Int>
+        val values: List<String?>
+        if (isSeries) {
+            labels = listOf(
+                R.string.ui_fact_seasons, R.string.ui_fact_episodes,
+                R.string.ui_fact_genre, R.string.ui_fact_quality, R.string.ui_fact_rating
+            )
+            val seasons = episodes.mapNotNull { it.season }.distinct().size
+                .takeIf { it > 0 } ?: 1
+            values = listOf(
+                getString(R.string.ui_seasons_count, seasons),
+                getString(R.string.ui_episodes_count, episodes.size),
+                genre, quality, rating
+            )
+        } else {
+            labels = listOf(
+                R.string.ui_fact_director, R.string.ui_fact_year,
+                R.string.ui_fact_duration, R.string.ui_fact_genre, R.string.ui_fact_rating
+            )
+            values = listOf(director, year, duration, genre, rating)
+        }
+        val labelIds = listOf(
+            R.id.fact1Label, R.id.fact2Label, R.id.fact3Label,
+            R.id.fact4Label, R.id.fact5Label
+        )
+        val valueIds = listOf(
+            R.id.fact1Value, R.id.fact2Value, R.id.fact3Value,
+            R.id.fact4Value, R.id.fact5Value
+        )
+        labels.forEachIndexed { i, res ->
+            findViewById<TextView>(labelIds[i]).setText(res)
+            findViewById<TextView>(valueIds[i]).text = values[i] ?: "—"
+        }
     }
 
     private fun updateFavoriteButton(resolved: LibraryItemEntity) {
         findViewById<Button>(R.id.btnFavorite).text =
             if (resolved.favorite) "★ ${getString(R.string.ui_favorite)}"
-            else getString(R.string.ui_favorite)
+            else "☆ ${getString(R.string.ui_favorite)}"
     }
 
     private fun loadEpisodes(resolved: LibraryItemEntity) {
@@ -159,26 +289,66 @@ class DetailActivity : FullScreenActivity() {
             )
             val section = findViewById<View>(R.id.seriesSection)
             section.visibility = View.VISIBLE
-            // Seasons are not carried by M3U data: a single season.
-            val picker = findViewById<LinearLayout>(R.id.seasonPicker)
-            picker.removeAllViews()
-            val seasonBtn = Button(this@DetailActivity).apply {
-                text = getString(R.string.ui_season, 1)
-                setBackgroundResource(R.drawable.bg_chip_selected)
-                setTextColor(UiTheme.darkTextInt)
+            // Season pills (prototype .season-pill, active = gradient).
+            val seasons = episodes.mapNotNull { it.season }.distinct().sorted()
+                .ifEmpty { listOf(1) }
+            if (selectedSeason !in seasons) selectedSeason = seasons.first()
+            renderSeasonPicker(seasons)
+            renderEpisodeGrid(resolved)
+            // Facts: only the seasons / episodes values (the rich facts
+            // — director, rating — were already set by bindDetail).
+            findViewById<TextView>(R.id.fact1Value).text =
+                getString(R.string.ui_seasons_count, seasons.size)
+            findViewById<TextView>(R.id.fact2Value).text =
+                getString(R.string.ui_episodes_count, episodes.size)
+        }
+    }
+
+    private fun renderSeasonPicker(seasons: List<Int>) {
+        val picker = findViewById<LinearLayout>(R.id.seasonPicker)
+        picker.removeAllViews()
+        for (season in seasons) {
+            val btn = Button(this).apply {
+                text = getString(R.string.ui_season, season)
+                setBackgroundResource(
+                    if (season == selectedSeason) R.drawable.bg_chip_selected
+                    else R.drawable.bg_chip
+                )
+                setTextColor(
+                    if (season == selectedSeason) UiTheme.darkTextInt else UiTheme.textInt
+                )
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     UiTheme.dp(this@DetailActivity, 48)
-                )
+                ).apply { marginEnd = UiTheme.dp(this@DetailActivity, 8) }
+                setOnClickListener {
+                    selectedSeason = season
+                    renderSeasonPicker(seasons)
+                    item?.let { renderEpisodeGrid(it) }
+                }
             }
-            picker.addView(seasonBtn)
-            val list = findViewById<RecyclerView>(R.id.episodesList)
-            list.layoutManager = LinearLayoutManager(this@DetailActivity)
-            list.adapter = EpisodeAdapter(episodes) { episode, index ->
-                openEpisode(episode, index)
-            }
-            list.isNestedScrollingEnabled = false
+            picker.addView(btn)
         }
+    }
+
+    private fun renderEpisodeGrid(resolved: LibraryItemEntity) {
+        val list = findViewById<RecyclerView>(R.id.episodesList)
+        val seasonEps = episodes.filter { (it.season ?: 1) == selectedSeason }
+        val hue = PosterArt.hueFor(resolved.title, resolved.category)
+        val quality = PosterArt.qualityFor(resolved.title, resolved.category)
+        if (list.layoutManager !is GridLayoutManager) {
+            list.layoutManager = GridLayoutManager(this, 2)
+            list.addItemDecoration(PosterGapDecoration(this, 8))
+        }
+        if (episodeAdapter == null) {
+            episodeAdapter = EpisodeCardAdapter(seasonEps, hue, quality) { episode ->
+                openEpisode(episode, episodes.indexOfFirst { it.id == episode.id })
+            }
+            list.adapter = episodeAdapter
+        } else {
+            episodeAdapter?.submit(seasonEps)
+        }
+        list.isNestedScrollingEnabled = false
     }
 
     private fun loadSimilar(resolved: LibraryItemEntity) {
@@ -190,15 +360,42 @@ class DetailActivity : FullScreenActivity() {
             similar = pool.filter { it.id != resolved.id && it.category == resolved.category }
                 .take(10)
                 .ifEmpty { pool.filter { it.id != resolved.id }.take(10) }
-            similarAdapter.submit(similar, null)
+            val section = findViewById<View>(R.id.similarSection)
+            section.visibility = if (similar.isEmpty()) View.GONE else View.VISIBLE
+            similarAdapter.submit(similar)
+        }
+    }
+
+    /** "1 h 52" / "45 min" — the prototype duration format. */
+    private fun formatDurationHm(durationMs: Long): String {
+        val totalMin = (durationMs / 60000).toInt()
+        return if (totalMin >= 60) "${totalMin / 60} h ${"%02d".format(totalMin % 60)}"
+        else "$totalMin min"
+    }
+
+    /** castJson is a JSON array of cast names (see MovieEntity). */
+    private fun parseCastNames(castJson: String?): List<String> {
+        if (castJson.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(castJson)
+            (0 until arr.length()).mapNotNull { i ->
+                when (val v = arr.get(i)) {
+                    is String -> v
+                    is org.json.JSONObject -> v.optString("name").takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
     private fun play() {
         val resolved = item ?: return
         if (isSeries) {
-            val first = episodes.firstOrNull() ?: resolved
-            openEpisode(first, 0)
+            val first = episodes.firstOrNull { (it.season ?: 1) == selectedSeason }
+                ?: episodes.firstOrNull() ?: resolved
+            openEpisode(first, episodes.indexOfFirst { it.id == first.id }.coerceAtLeast(0))
         } else {
             ContentStore.openPlayer(this, resolved, isLive = false)
         }

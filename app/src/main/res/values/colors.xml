@@ -1,36 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Zeno TV identity: dark navy + gold -> cyan neon gradient -->
-    <color name="zeno_bg">#03060F</color>
-    <color name="zeno_navy">#050A18</color>
-    <color name="zeno_navy2">#0A1633</color>
-    <color name="zeno_navy3">#0D1B3E</color>
-    <color name="zeno_panel">#0C1834</color>
-    <color name="zeno_gold">#FFB52E</color>
-    <color name="zeno_gold_light">#FFD25E</color>
-    <color name="zeno_gold2">#FFC95E</color>
-    <color name="zeno_cyan">#22D3EE</color>
-    <color name="zeno_cyan_light">#67E8F9</color>
-    <color name="zeno_text">#EDF2FA</color>
-    <color name="zeno_text2">#9DB0D4</color>
-    <color name="zeno_text3">#64769C</color>
-    <color name="zeno_red">#FF4D5E</color>
-    <!-- Adaptive-icon background (v1.0.1): the tile navy sampled
-         from the logo artwork, so the launcher tile is full-bleed
-         dark with no white square. -->
-    <color name="ic_launcher_background">#020F2F</color>
+    <!-- Zeno TV identity — EXACT prototype :root values (index.html:24-41).
+         Navy #020f2f · gold #ffc94d -> cyan #3fe3ff · 4-stop gradient
+         #ffc94d -> #ffe9a8 -> #7ef0d4 -> #3fe3ff. -->
+    <color name="zeno_bg">#020f2f</color>
+    <color name="zeno_navy">#020f2f</color>
+    <color name="zeno_navy2">#071026</color>
+    <color name="zeno_navy3">#0a1730</color>
+    <color name="zeno_panel">#0a1730</color>
+    <color name="zeno_panel2">#0e1e3d</color>
+    <color name="zeno_field">#060f24</color>
+    <color name="zeno_gold">#ffc94d</color>
+    <color name="zeno_gold_light">#ffe9a8</color>
+    <color name="zeno_gold2">#ffb52e</color>
+    <color name="zeno_cyan">#3fe3ff</color>
+    <color name="zeno_cyan_light">#7ef0d4</color>
+    <color name="zeno_cyan2">#19b8ff</color>
+    <color name="zeno_text">#ecf3ff</color>
+    <color name="zeno_text2">#93a7c9</color>
+    <color name="zeno_text3">#64769c</color>
+    <color name="zeno_red">#ff6b7a</color>
+    <color name="zeno_blue_badge">#1e90ff</color>
+    <!-- Adaptive-icon background: the tile navy sampled from the logo
+         artwork, so the launcher tile is full-bleed dark with no white square. -->
+    <color name="ic_launcher_background">#020f2f</color>
     <color name="zeno_white">#FFFFFF</color>
     <color name="zeno_black">#000000</color>
 
     <!-- Short aliases used by layouts and code -->
-    <color name="bg">#03060F</color>
-    <color name="navy">#050A18</color>
-    <color name="navy2">#0A1633</color>
-    <color name="navy3">#0D1B3E</color>
-    <color name="gold">#FFB52E</color>
-    <color name="cyan">#22D3EE</color>
-    <color name="text_primary">#EDF2FA</color>
-    <color name="text_secondary">#9DB0D4</color>
-    <color name="text_muted">#64769C</color>
+    <color name="bg">#020f2f</color>
+    <color name="navy">#020f2f</color>
+    <color name="navy2">#071026</color>
+    <color name="navy3">#0a1730</color>
+    <color name="gold">#ffc94d</color>
+    <color name="cyan">#3fe3ff</color>
+    <color name="text_primary">#ecf3ff</color>
+    <color name="text_secondary">#93a7c9</color>
+    <color name="text_muted">#64769c</color>
     <color name="black">#000000</color>
 </resources>

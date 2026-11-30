@@ -27,12 +27,13 @@ import com.zenotv.app.data.SourceType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.UUID
 
 /**
- * Add list — UI_SPEC §3.2: 3 methods only (M3U link / M3U8 link /
- * local M3U file). No Stalker, no demo button. Methods on the left,
- * form card on the right. First focus: M3U.
+ * Add list — prototype .login-view: 3 methods only (M3U link / M3U8 link /
+ * local M3U file) as 2-line cards (icon + bold name + muted description),
+ * form card on the right (38% / 62%), only «Ajouter la liste», then
+ * «▶ Démo» + note. Loading = full overlay with spinner + counters.
+ * No Stalker, no rail on this screen. First focus: M3U.
  *
  * Also used by Profile (add / edit): EXTRA_EDIT_SOURCE_ID edits an
  * existing profile (rename, or re-import when the URL changes).
@@ -58,8 +59,9 @@ class AddListActivity : FullScreenActivity() {
     private lateinit var urlRow: View
     private lateinit var fileRow: View
     private lateinit var errorText: TextView
-    private lateinit var importProgress: View
-    private lateinit var importStatus: TextView
+    private lateinit var loginOverlay: View
+    private lateinit var overlayText: TextView
+    private lateinit var overlayCounts: TextView
     private lateinit var addButton: Button
     private lateinit var methodsList: RecyclerView
 
@@ -85,31 +87,26 @@ class AddListActivity : FullScreenActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_add_list)
-        SideRail.bind(this, RailSection.LIVE, collapsed = false)
 
         nameField = findViewById(R.id.editName)
         urlField = findViewById(R.id.editUrl)
         urlRow = findViewById(R.id.urlRow)
         fileRow = findViewById(R.id.fileRow)
         errorText = findViewById(R.id.errorText)
-        importProgress = findViewById(R.id.importProgress)
-        importStatus = findViewById(R.id.importStatus)
+        loginOverlay = findViewById(R.id.loginOverlay)
+        overlayText = findViewById(R.id.overlayText)
+        overlayCounts = findViewById(R.id.overlayCounts)
         addButton = findViewById(R.id.btnAddList)
         methodsList = findViewById(R.id.methodsList)
 
         methodsList.layoutManager = LinearLayoutManager(this)
         val methods = listOf(
-            "${getString(R.string.ui_method_m3u)} — ${getString(R.string.ui_method_m3u_desc)}",
-            "${getString(R.string.ui_method_m3u8)} — ${getString(R.string.ui_method_m3u8_desc)}",
-            "${getString(R.string.ui_method_file)} — ${getString(R.string.ui_method_file_desc)}"
+            MethodItem("🔗", getString(R.string.ui_method_m3u), getString(R.string.ui_method_m3u_desc)),
+            MethodItem("📡", getString(R.string.ui_method_m3u8), getString(R.string.ui_method_m3u8_desc)),
+            MethodItem("📁", getString(R.string.ui_method_file), getString(R.string.ui_method_file_desc))
         )
-        methodsList.adapter = TextRowAdapter(methods, methods[0]) { label ->
-            method = when {
-                label.startsWith(getString(R.string.ui_method_m3u8)) -> Method.M3U8
-                label.startsWith(getString(R.string.ui_method_file)) -> Method.FILE
-                else -> Method.M3U
-            }
-            (methodsList.adapter as? TextRowAdapter)?.submit(methods, label)
+        methodsList.adapter = MethodAdapter(methods, method.ordinal) { index ->
+            method = Method.values()[index]
             showForm()
         }
 
@@ -122,7 +119,28 @@ class AddListActivity : FullScreenActivity() {
             pickM3uLauncher.launch("*/*")
         }
         addButton.setOnClickListener { submit() }
-        findViewById<View>(R.id.btnCancelAdd).setOnClickListener { goBack() }
+        // Prototype «▶ Démo»: seeds the exact prototype demo dataset
+        // (2 profiles, 12 packages, 88 channels, 8 films, 8 series)
+        // and opens Live TV — no list needed.
+        findViewById<View>(R.id.btnDemo).setOnClickListener {
+            if (importing) return@setOnClickListener
+            importing = true
+            showLoadingOverlay(getString(R.string.ui_demo_loading))
+            lifecycleScope.launch(Dispatchers.IO) {
+                val counts = DemoData.seed(this@AddListActivity)
+                withContext(Dispatchers.Main) {
+                    importing = false
+                    hideLoadingOverlay()
+                    Toast.makeText(
+                        this@AddListActivity,
+                        getString(R.string.ui_demo_done, counts.first, counts.second, counts.third),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    startActivity(Intent(this@AddListActivity, LiveTvActivity::class.java))
+                    finish()
+                }
+            }
+        }
 
         urlField.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -148,7 +166,7 @@ class AddListActivity : FullScreenActivity() {
                         "M3U_FILE" -> Method.FILE
                         else -> Method.M3U
                     }
-                    (methodsList.adapter as? TextRowAdapter)?.submit(methods, methods[method.ordinal])
+                    (methodsList.adapter as? MethodAdapter)?.select(method.ordinal)
                     findViewById<TextView>(R.id.formTitle).setText(R.string.ui_edit_profile)
                     addButton.setText(R.string.ui_save)
                     showForm()
@@ -237,9 +255,13 @@ class AddListActivity : FullScreenActivity() {
                     return
                 }
                 if (method == Method.M3U8) {
-                    // A single HLS stream is not a list: save it as one
-                    // channel of its own profile (no segment parsing).
-                    lifecycleScope.launch { saveSingleStream(name, url) }
+                    // M3U8 is SNIFFED by content, never assumed to be
+                    // a single stream: a channel list is imported as
+                    // a list, and only a true single HLS stream
+                    // becomes one channel (SourceImporter decides
+                    // from the fetched content). The old path saved
+                    // the list name as one phantom channel here.
+                    importWithProgress(name, url, m3u8 = true)
                 } else {
                     importWithProgress(name, url)
                 }
@@ -256,66 +278,98 @@ class AddListActivity : FullScreenActivity() {
         }
     }
 
-    private fun importWithProgress(name: String, url: String) {
-        val edit = editSource
-        importing = true
-        importProgress.visibility = View.VISIBLE
-        importStatus.visibility = View.VISIBLE
-        addButton.isEnabled = false
-        val onProgress: (SourceImporter.ImportProgress) -> Unit = { p ->
-            runOnUiThread {
-                when (p) {
-                    is SourceImporter.ImportProgress.Discovering -> {
-                        importStatus.text = getString(R.string.import_discovering, p.scanned)
-                    }
-                    is SourceImporter.ImportProgress.Discovered -> {
-                        importStatus.text = getString(
-                            R.string.ui_imported_counts,
-                            p.counts.channels, p.counts.films, p.counts.series
-                        )
-                    }
-                    is SourceImporter.ImportProgress.Loading -> {
-                        val bar = importProgress as android.widget.ProgressBar
-                        bar.isIndeterminate = false
-                        bar.max = p.total.coerceAtLeast(1)
-                        bar.progress = p.loaded
-                        importStatus.text = getString(R.string.import_loading, p.loaded, p.total)
-                    }
-                    is SourceImporter.ImportProgress.Done -> {
-                        importing = false
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            if (edit != null) {
-                                // Edit: the import went into the same
-                                // profile — only the name / URL change.
-                                // Fresh counts come from the import
-                                // itself (upsertSource would otherwise
-                                // restore the stale pre-import counts).
-                                // (upsertSource preserves createdAt
-                                // and lastImportAt.)
-                                AppDatabase.get(this@AddListActivity)
-                                    .libraryDao()
-                                    .upsertSource(
-                                        edit.copy(
-                                            name = name, url = url,
-                                            channelCount = p.loaded.channels,
-                                            filmCount = p.loaded.films,
-                                            seriesCount = p.loaded.series
-                                        )
+    /** Prototype #login-overlay: full overlay, spinner + text + counters. */
+    private fun showLoadingOverlay(text: String) {
+        overlayText.text = text
+        overlayCounts.visibility = View.GONE
+        loginOverlay.visibility = View.VISIBLE
+    }
+
+    private fun hideLoadingOverlay() {
+        loginOverlay.visibility = View.GONE
+    }
+
+    /** Shared import progress -> overlay. On Done, an edit keeps the same
+     *  profile (fresh counts from the import itself, so upsertSource does
+     *  not restore stale pre-import counts). */
+    private fun handleImportProgress(
+        p: SourceImporter.ImportProgress,
+        name: String,
+        edit: PlaylistSourceEntity?,
+        editUrl: String?,
+        onFailed: (() -> Unit)? = null,
+        onDone: (SourceImporter.ImportProgress.Done) -> Unit
+    ) {
+        runOnUiThread {
+            when (p) {
+                is SourceImporter.ImportProgress.Discovering -> {
+                    overlayCounts.visibility = View.VISIBLE
+                    overlayCounts.text = getString(R.string.import_discovering, p.scanned)
+                }
+                is SourceImporter.ImportProgress.Discovered -> {
+                    overlayCounts.visibility = View.VISIBLE
+                    overlayCounts.text = getString(
+                        R.string.ui_imported_counts,
+                        p.counts.channels, p.counts.films, p.counts.series
+                    )
+                }
+                is SourceImporter.ImportProgress.Loading -> {
+                    overlayCounts.visibility = View.VISIBLE
+                    overlayCounts.text = getString(R.string.import_loading, p.loaded, p.total)
+                }
+                is SourceImporter.ImportProgress.Done -> {
+                    importing = false
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        if (edit != null && editUrl != null) {
+                            AppDatabase.get(this@AddListActivity)
+                                .libraryDao()
+                                .upsertSource(
+                                    edit.copy(
+                                        name = name, url = editUrl,
+                                        channelCount = p.loaded.channels,
+                                        filmCount = p.loaded.films,
+                                        seriesCount = p.loaded.series
                                     )
-                            }
-                            withContext(Dispatchers.Main) { importFinished(p) }
+                                )
+                        }
+                        withContext(Dispatchers.Main) {
+                            hideLoadingOverlay()
+                            onDone(p)
                         }
                     }
-                    is SourceImporter.ImportProgress.Failed -> {
-                        importing = false
-                        importProgress.visibility = View.GONE
-                        addButton.isEnabled = true
-                        addButton.setText(R.string.ui_retry)
-                        errorText.visibility = View.VISIBLE
-                        errorText.text = getString(R.string.ui_error_import, p.message)
-                    }
+                }
+                is SourceImporter.ImportProgress.Failed -> {
+                    importing = false
+                    hideLoadingOverlay()
+                    addButton.isEnabled = true
+                    addButton.setText(R.string.ui_retry)
+                    errorText.visibility = View.VISIBLE
+                    errorText.text = getString(R.string.ui_error_import, p.message)
+                    // Stay on this screen with the error: never open
+                    // Live TV after a failed import.
+                    onFailed?.invoke()
                 }
             }
+        }
+    }
+
+    private fun importWithProgress(name: String, url: String, m3u8: Boolean = false) {
+        val edit = editSource
+        importing = true
+        showLoadingOverlay(getString(R.string.ui_loading_list))
+        addButton.isEnabled = false
+        // Profile created for THIS submit only: if the import fails
+        // it is deleted again, so no empty profile is left behind
+        // that would open an empty Live TV.
+        var createdProfileId: String? = null
+        val onProgress: (SourceImporter.ImportProgress) -> Unit = { p ->
+            handleImportProgress(p, name, edit, url, onFailed = {
+                createdProfileId?.let { id ->
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        AppDatabase.get(this@AddListActivity).profileDao().delete(id)
+                    }
+                }
+            }) { importFinished(it) }
         }
         lifecycleScope.launch {
             val db = AppDatabase.get(this@AddListActivity)
@@ -325,12 +379,14 @@ class AddListActivity : FullScreenActivity() {
                 // block an edit, and ids (favorites, §41 state)
                 // survive the refresh (SourceImporter matches by
                 // natural key).
-                SourceImporter.importM3uUrl(edit.id, url, db, onProgress)
+                if (m3u8) SourceImporter.importM3u8Url(edit.id, url, db, onProgress)
+                else SourceImporter.importM3uUrl(edit.id, url, db, onProgress)
             } else {
                 // New list: the profile is created first — the
                 // 20-profile limit is enforced here, at creation.
+                val sourceType = if (m3u8) SourceType.M3U8_URL else SourceType.M3U_URL
                 val profile = ProfileRepository(db)
-                    .create(name, SourceType.M3U_URL, url)
+                    .create(name, sourceType, url)
                     .getOrElse {
                         onProgress(
                             SourceImporter.ImportProgress.Failed(
@@ -339,108 +395,29 @@ class AddListActivity : FullScreenActivity() {
                         )
                         return@launch
                     }
-                SourceImporter.importM3uUrl(profile.id, url, db, onProgress)
+                createdProfileId = profile.id
+                if (m3u8) SourceImporter.importM3u8Url(profile.id, url, db, onProgress)
+                else SourceImporter.importM3uUrl(profile.id, url, db, onProgress)
             }
         }
-    }
-
-    /** A single M3U8 stream: one profile + one channel (no parsing). */
-    private suspend fun saveSingleStream(name: String, url: String) {
-        val dao = AppDatabase.get(this).libraryDao()
-        val edit = editSource
-        withContext(Dispatchers.IO) {
-            // Edit: reuse the same profile id (no 20-limit failure,
-            // favorites kept) — only its items are replaced.
-            val sourceId = edit?.id ?: UUID.randomUUID().toString()
-            if (edit != null) dao.deleteBySource(edit.id)
-            dao.upsertSource(
-                PlaylistSourceEntity(
-                    id = sourceId, name = name, kind = "M3U8_URL", url = url,
-                    channelCount = 1
-                )
-            )
-            dao.upsert(
-                com.zenotv.app.data.LibraryItemEntity(
-                    id = "src-$sourceId-0", title = name,
-                    kind = com.zenotv.app.data.ContentKind.CHANNEL.name,
-                    uri = url, category = name, posterUrl = null,
-                    posterPath = null, durationMs = 0L, year = null,
-                    synopsis = null, sourceId = sourceId, seriesId = null,
-                    season = null, episode = null
-                )
-            )
-        }
-        Toast.makeText(
-            this,
-            getString(R.string.ui_import_done, 1, 0, 0),
-            Toast.LENGTH_LONG
-        ).show()
-        if (edit != null) {
-            Toast.makeText(this, R.string.ui_profile_updated, Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
-        startActivity(Intent(this, LiveTvActivity::class.java))
-        finish()
     }
 
     private fun importLocal(name: String, uri: Uri) {
         val edit = editSource
         importing = true
-        importProgress.visibility = View.VISIBLE
-        importStatus.visibility = View.VISIBLE
+        showLoadingOverlay(getString(R.string.ui_loading_list))
         addButton.isEnabled = false
+        // Same rule as importWithProgress: a failed import must not
+        // leave an empty profile behind (empty Live TV).
+        var createdProfileId: String? = null
         val onProgress: (SourceImporter.ImportProgress) -> Unit = { p ->
-            runOnUiThread {
-                when (p) {
-                    is SourceImporter.ImportProgress.Discovering -> {
-                        importStatus.text = getString(R.string.import_discovering, p.scanned)
-                    }
-                    is SourceImporter.ImportProgress.Discovered -> {
-                        importStatus.text = getString(
-                            R.string.ui_imported_counts,
-                            p.counts.channels, p.counts.films, p.counts.series
-                        )
-                    }
-                    is SourceImporter.ImportProgress.Loading -> {
-                        val bar = importProgress as android.widget.ProgressBar
-                        bar.isIndeterminate = false
-                        bar.max = p.total.coerceAtLeast(1)
-                        bar.progress = p.loaded
-                        importStatus.text = getString(R.string.import_loading, p.loaded, p.total)
-                    }
-                    is SourceImporter.ImportProgress.Done -> {
-                        importing = false
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            if (edit != null) {
-                                // Same profile, new file: the name the
-                                // user typed is kept (the old path
-                                // hardcoded "Fichier local"). Fresh
-                                // counts come from the import itself.
-                                AppDatabase.get(this@AddListActivity)
-                                    .libraryDao()
-                                    .upsertSource(
-                                        edit.copy(
-                                            name = name, url = uri.toString(),
-                                            channelCount = p.loaded.channels,
-                                            filmCount = p.loaded.films,
-                                            seriesCount = p.loaded.series
-                                        )
-                                    )
-                            }
-                            withContext(Dispatchers.Main) { importFinished(p) }
-                        }
-                    }
-                    is SourceImporter.ImportProgress.Failed -> {
-                        importing = false
-                        importProgress.visibility = View.GONE
-                        addButton.isEnabled = true
-                        addButton.setText(R.string.ui_retry)
-                        errorText.visibility = View.VISIBLE
-                        errorText.text = getString(R.string.ui_error_import, p.message)
+            handleImportProgress(p, name, edit, uri.toString(), onFailed = {
+                createdProfileId?.let { id ->
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        AppDatabase.get(this@AddListActivity).profileDao().delete(id)
                     }
                 }
-            }
+            }) { importFinished(it) }
         }
         lifecycleScope.launch {
             val db = AppDatabase.get(this@AddListActivity)
@@ -461,6 +438,7 @@ class AddListActivity : FullScreenActivity() {
                         )
                         return@launch
                     }
+                createdProfileId = profile.id
                 SourceImporter.importLocalM3u(
                     profile.id, this@AddListActivity, uri, db, onProgress
                 )
@@ -469,6 +447,16 @@ class AddListActivity : FullScreenActivity() {
     }
 
     private fun importFinished(p: SourceImporter.ImportProgress.Done) {
+        if (p.loaded.itemsTotal == 0) {
+            // Defensive: a "successful" import with zero items must
+            // never open Live TV — stay here with a clear error.
+            errorText.visibility = View.VISIBLE
+            errorText.text = getString(
+                R.string.ui_error_import,
+                "Liste vide : aucune chaîne, aucun film, aucune série trouvée"
+            )
+            return
+        }
         Toast.makeText(
             this,
             getString(

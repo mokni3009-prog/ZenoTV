@@ -146,10 +146,31 @@ class PlayerController(private val context: Context) {
 
     fun attachSurface(view: SurfaceView?) {
         surfaceView = view
-        engine?.attachSurface(view)
+        // A broken previous engine must never kill the caller from
+        // here: the next play() releases it anyway (startEngine).
+        try { engine?.attachSurface(view) } catch (_: Throwable) { }
     }
 
     fun play(source: PlaySource, startPositionMs: Long = 0L) {
+        // Crash guard (preview crash 2026-11-30): an unplayable URI
+        // (blank / scheme-less, e.g. the phantom «dino» row) never
+        // reaches any engine — no native code, no audio focus, no
+        // wake lock, no watchdog. One honest error, app stays alive.
+        // This is the central gate: it also protects PlayerActivity
+        // and ContentStore.openPlayer, which call play() directly.
+        if (!EngineRouter.isPlayable(source)) {
+            stop()
+            _uiState.value = _uiState.value.copy(
+                title = source.title, isLive = source.isLive,
+                engineState = EngineState.Error(
+                    PlaybackError.SOURCE_NOT_FOUND, "No playable stream"
+                )
+            )
+            _events.tryEmit(
+                UiEvent.Error(context.getString(com.zenotv.app.R.string.error_play))
+            )
+            return
+        }
         val mode = when (Prefs.defaultEngine) {
             "vlc" -> EngineRouter.Mode.VLC_ONLY
             "exo" -> EngineRouter.Mode.EXO_ONLY
@@ -190,6 +211,11 @@ class PlayerController(private val context: Context) {
             durationMs = 0L, positionMs = startPositionMs
         )
         startEngine(first, source, startPositionMs)
+        // A synchronous start failure already fed the coordinator
+        // (onEngineStartFailed): either a fallback engine is now
+        // running, or GiveUp stopped everything (engine == null).
+        // Never acquire focus / wake lock / watchdog for a dead item.
+        if (engine == null) return
         ensureMediaSession()
         requestAudioFocus()
         acquireWakeLock()
@@ -210,23 +236,60 @@ class PlayerController(private val context: Context) {
         }
     }
 
-    private fun startEngine(id: EngineId, source: PlaySource, positionMs: Long) {
+    /**
+     * Returns false when the engine could not even start (native
+     * library missing, invalid URI, constructor / prepare throwing).
+     * A synchronous failure used to escape as an uncaught
+     * UnsatisfiedLinkError / native crash and kill the whole app
+     * (preview crash 2026-11-30: EXO errored on the empty URI, the
+     * coordinator switched to VLC, and VlcEngine.prepare() threw
+     * outside any try/catch). Now it is converted into a coordinator
+     * signal (fallback to the next engine, then an honest error) and
+     * the caller checks [engine] before touching audio / wake lock.
+     */
+    private fun startEngine(id: EngineId, source: PlaySource, positionMs: Long): Boolean {
         releaseCurrentEngine()
         currentEngineId = id
-        val eng = createEngine(id)
+        val eng = try {
+            createEngine(id)
+        } catch (t: Throwable) {
+            onEngineStartFailed(t)
+            return false
+        }
         engine = eng
-        eng.setQualityPolicy(QualityPolicy())
-        // Same buffer profile for every engine (§16, tech. 9-10),
-        // translated inside each engine.
-        eng.setBufferProfile(stability.bufferProfile())
-        eng.attachSurface(surfaceView)
-        eng.setSpeed(snapshot.speed)
-        eng.setVolume(snapshot.volume)
-        _uiState.value = _uiState.value.copy(engine = id)
-        _events.tryEmit(UiEvent.EngineChanged(id))
-        eng.prepare(source, positionMs)
-        observeEngine(eng)
-        armPrepareTimeout(source, id)
+        return try {
+            eng.setQualityPolicy(QualityPolicy())
+            // Same buffer profile for every engine (§16, tech. 9-10),
+            // translated inside each engine.
+            eng.setBufferProfile(stability.bufferProfile())
+            eng.attachSurface(surfaceView)
+            eng.setSpeed(snapshot.speed)
+            eng.setVolume(snapshot.volume)
+            _uiState.value = _uiState.value.copy(engine = id)
+            _events.tryEmit(UiEvent.EngineChanged(id))
+            eng.prepare(source, positionMs)
+            observeEngine(eng)
+            armPrepareTimeout(source, id)
+            true
+        } catch (t: Throwable) {
+            // The half-built engine must not linger: release it (best
+            // effort) and forget it before the coordinator decides.
+            try { eng.release() } catch (_: Throwable) { }
+            if (engine === eng) engine = null
+            onEngineStartFailed(t)
+            false
+        }
+    }
+
+    /** A synchronous engine-start failure is an ENGINE_CRASH signal
+     *  for the coordinator (switch to the next engine, else GiveUp) —
+     *  never an exception escaping to the UI thread. */
+    private fun onEngineStartFailed(t: Throwable) {
+        val msg = t.message ?: "Engine failed to start"
+        _uiState.value = _uiState.value.copy(
+            engineState = EngineState.Error(PlaybackError.ENGINE_CRASH, msg)
+        )
+        onEngineError(PlaybackError.ENGINE_CRASH, msg)
     }
 
     private fun observeEngine(eng: IPlayerEngine) {
@@ -397,8 +460,19 @@ class PlayerController(private val context: Context) {
                     // Rule 10: a recovery re-prepare re-arms auto-skip.
                     introSkipped = false
                     outroHandled = false
-                    engine?.prepare(source, pos)
+                    // Resolve BEFORE the re-prepare: a throwing
+                    // prepare() used to leave this token in-flight
+                    // forever (every later signal coalesced to None)
+                    // AND escape the coroutine uncaught (crash).
                     coordinator.resolveAction(action.token)
+                    try {
+                        engine?.prepare(source, pos)
+                    } catch (t: Throwable) {
+                        onEngineError(
+                            PlaybackError.ENGINE_CRASH,
+                            t.message ?: "Engine failed on retry"
+                        )
+                    }
                 }
             }
             is StabilityCoordinator.Action.SwitchEngine -> {
@@ -409,8 +483,16 @@ class PlayerController(private val context: Context) {
                 stability.markEngineWin(action.next)
                 introSkipped = false
                 outroHandled = false
-                startEngine(action.next, source, snapshot.positionMs)
+                // Resolve BEFORE startEngine for the same reason: a
+                // synchronous start failure must be able to feed the
+                // coordinator (next switch, or GiveUp) instead of
+                // being swallowed as a coalesced duplicate.
                 coordinator.resolveAction(action.token)
+                if (!startEngine(action.next, source, snapshot.positionMs)) {
+                    // onEngineStartFailed already fed the coordinator:
+                    // either the next engine is running now, or
+                    // GiveUp stopped everything. Nothing more to do.
+                }
             }
             is StabilityCoordinator.Action.DeferUntilNetwork -> {
                 // Nothing to do — the retry fires when the network
@@ -468,7 +550,7 @@ class PlayerController(private val context: Context) {
             positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
             wasPlaying = false
         )
-        engine?.pause()
+        try { engine?.pause() } catch (_: Throwable) { }
     }
 
     fun seekTo(positionMs: Long) {
@@ -541,7 +623,11 @@ class PlayerController(private val context: Context) {
             positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
             wasPlaying = engine?.isPlaying() == true
         )
-        startEngine(id, source, snapshot.positionMs)
+        // startEngine already fed the coordinator on failure
+        // (onEngineStartFailed): either a fallback engine is running
+        // now, or GiveUp stopped everything. Never toast « engine
+        // switched » for an engine that is not running.
+        if (!startEngine(id, source, snapshot.positionMs)) return
         _events.tryEmit(
             UiEvent.Toast(
                 context.getString(
@@ -680,8 +766,11 @@ class PlayerController(private val context: Context) {
     }
 
     private fun releaseCurrentEngine() {
-        try { engine?.stop() } catch (_: Exception) {}
-        try { engine?.release() } catch (_: Exception) {}
+        // Throwable, not Exception: a native engine release throws
+        // UnsatisfiedLinkError (an Error), which used to escape here
+        // and kill the app while switching channels / exiting.
+        try { engine?.stop() } catch (_: Throwable) {}
+        try { engine?.release() } catch (_: Throwable) {}
         engine = null
     }
 

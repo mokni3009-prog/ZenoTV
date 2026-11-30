@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 2:3 poster card — UI_SPEC §3.4: portrait 2:3 (120dp x 180dp), rating
-     badge on the poster, title below (ellipsised with ".."), 14dp gap
-     between posters (RecyclerView item decoration in code), selected =
-     gradient frame + glow (applied in code). Poster placeholder:
-     gradient + big serif initials (set in code). -->
+<!-- 2:3 poster card — prototype .poster-card: 96px wide, 2:3, title below
+     (0.72rem), rating badge .p-rate BOTTOM-LEFT, blue #1e90ff background.
+     14dp gap between posters (RecyclerView decoration in code).
+     Selected = gradient frame + glow (applied in code). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="120dp"
+    android:layout_width="96dp"
     android:layout_height="wrap_content"
     android:clickable="true"
     android:focusable="true"
@@ -15,30 +14,37 @@
     <FrameLayout
         android:id="@+id/posterFrame"
         android:layout_width="match_parent"
-        android:layout_height="180dp"
+        android:layout_height="144dp"
         android:background="@drawable/bg_poster">
+
+        <ImageView
+            android:id="@+id/posterArt"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop" />
 
         <TextView
             android:id="@+id/posterInitials"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:textColor="#ecf3ff"
-            android:textSize="36sp"
+            android:fontFamily="serif"
+            android:textColor="#FFFFFF"
+            android:textSize="28sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/posterBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="top|end"
+            android:layout_gravity="bottom|start"
             android:layout_margin="6dp"
-            android:background="@drawable/bg_chip_selected"
+            android:background="#1e90ff"
             android:paddingStart="6dp"
             android:paddingEnd="6dp"
             android:paddingTop="2dp"
             android:paddingBottom="2dp"
-            android:textColor="#04101f"
+            android:textColor="#FFFFFF"
             android:textSize="11sp"
             android:textStyle="bold"
             android:visibility="gone" />
@@ -65,15 +71,6 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="#ecf3ff"
-        android:textSize="13sp"
+        android:textSize="12sp"
         android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/posterMeta"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:textColor="#64769c"
-        android:textSize="11sp" />
 </LinearLayout>

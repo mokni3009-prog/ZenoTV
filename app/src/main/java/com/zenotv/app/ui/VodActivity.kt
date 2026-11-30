@@ -7,6 +7,7 @@ import android.text.TextWatcher
 import android.view.KeyEvent
 import android.view.View
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
@@ -14,11 +15,14 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
+import com.zenotv.app.data.AppDatabase
 import com.zenotv.app.data.ContentKind
 import com.zenotv.app.data.LibraryItemEntity
+import com.zenotv.app.data.PlaylistSourceEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
  * Movies / Séries — UI_SPEC §3.4/§3.5: packages list (left, the only
@@ -47,6 +51,7 @@ class VodActivity : FullScreenActivity() {
     private var selectedPackage: String? = null
     private var selectedItem: LibraryItemEntity? = null
     private var gridMode = false
+    private var sourcesById: Map<String, PlaylistSourceEntity> = emptyMap()
 
     private val packageAdapter = PackageAdapter(
         emptyList(), null,
@@ -71,9 +76,6 @@ class VodActivity : FullScreenActivity() {
 
         packagesList = findViewById(R.id.packagesList)
         posterStrip = findViewById(R.id.posterStrip)
-        findViewById<TextView>(R.id.vodTitle).setText(
-            if (isSeries) R.string.ui_rail_series else R.string.ui_rail_movies
-        )
 
         packagesList.layoutManager = LinearLayoutManager(this)
         packagesList.adapter = packageAdapter
@@ -81,6 +83,13 @@ class VodActivity : FullScreenActivity() {
             LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         posterStrip.adapter = posterAdapter
         posterStrip.addItemDecoration(PosterGapDecoration(this, 14))
+
+        // Prototype search box carries a 🔍 icon.
+        findViewById<EditText>(R.id.searchPackages).hint =
+            "🔍 " + getString(R.string.ui_search_hint)
+        // Prototype action buttons carry their icon.
+        findViewById<TextView>(R.id.btnFavorite).text =
+            "☆ " + getString(R.string.ui_favorite)
 
         findViewById<EditText>(R.id.searchPackages).addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -117,6 +126,9 @@ class VodActivity : FullScreenActivity() {
 
     private fun load() {
         lifecycleScope.launch {
+            sourcesById = withContext(Dispatchers.IO) {
+                ContentStore.enabledSources(this@VodActivity).associateBy { it.id }
+            }
             allItems = withContext(Dispatchers.IO) {
                 if (isSeries) ContentStore.series(this@VodActivity)
                 else ContentStore.films(this@VodActivity)
@@ -172,27 +184,57 @@ class VodActivity : FullScreenActivity() {
         val title = findViewById<TextView>(R.id.detailTitle)
         val meta = findViewById<TextView>(R.id.detailMeta)
         val cast = findViewById<TextView>(R.id.detailCast)
+        val director = findViewById<TextView>(R.id.detailDirector)
+        val rating = findViewById<TextView>(R.id.detailRating)
+        val quality = findViewById<TextView>(R.id.detailQuality)
         val synopsis = findViewById<TextView>(R.id.detailSynopsis)
         val position = findViewById<TextView>(R.id.detailPosition)
+        val backdrop = findViewById<ImageView>(R.id.detailBackdrop)
+        val backdropIni = findViewById<TextView>(R.id.detailBackdropIni)
+        val profChip = findViewById<TextView>(R.id.detailProfChip)
+        val playBtn = findViewById<TextView>(R.id.btnPlay)
         if (item == null) {
             title.text = ""
             meta.text = ""
             cast.visibility = View.GONE
+            director.visibility = View.GONE
+            rating.visibility = View.GONE
+            quality.visibility = View.GONE
             synopsis.text = ""
             position.text = ""
+            profChip.visibility = View.GONE
+            backdropIni.text = ""
             return
         }
         title.text = item.title
         title.isSelected = true
         val idx = stripItems.indexOfFirst { it.id == item.id }
         position.text = getString(R.string.ui_position, idx + 1, stripItems.size)
+        // Prototype backdrop: hue art + big serif initials + profile chip.
+        val hue = PosterArt.hueFor(item.title, item.category)
+        backdrop.setImageDrawable(PosterArt.artDrawable(this, hue, 640, 288))
+        backdropIni.text = PosterArt.initialsFor(item.title, item.category)
+        val profileName = sourcesById[item.sourceId]?.name
+        if (profileName.isNullOrBlank()) profChip.visibility = View.GONE
+        else {
+            profChip.visibility = View.VISIBLE
+            profChip.text = profileName
+        }
+        quality.visibility = View.VISIBLE
+        quality.text = PosterArt.qualityFor(item.title, item.category)
+        playBtn.text = if (isSeries) {
+            getString(R.string.ui_play_episode, 1)
+        } else {
+            "▶ " + getString(R.string.ui_play_film)
+        }
         val metaParts = mutableListOf<String>()
         item.year?.let { metaParts += it.toString() }
         if (item.durationMs > 0) {
-            val m = item.durationMs / 60000
-            metaParts += "%d min".format(m)
+            metaParts += formatDurationHm(item.durationMs)
         }
-        item.category?.let { metaParts += it }
+        // Genre comes from the rich entity when available.
+        val genreFromMeta = PosterArt.metaFor(item.title)?.genre
+        if (genreFromMeta != null) metaParts += genreFromMeta
         if (isSeries) {
             lifecycleScope.launch {
                 val eps = ContentStore.episodesOf(this@VodActivity, item.seriesId ?: item.title)
@@ -205,10 +247,65 @@ class VodActivity : FullScreenActivity() {
             }
         }
         meta.text = metaParts.joinToString(" · ")
-        // Director / cast are not carried by M3U sources: hide the line
-        // instead of inventing credits.
-        cast.visibility = View.GONE
         synopsis.text = item.synopsis ?: ""
+        // Rich credits (rating / director / cast) live in the new-model
+        // entities, not in the legacy projection: read them directly.
+        // Real M3U items have none — hide the lines, never invent.
+        rating.visibility = View.GONE
+        director.visibility = View.GONE
+        cast.visibility = View.GONE
+        lifecycleScope.launch(Dispatchers.IO) {
+            val db = AppDatabase.get(this@VodActivity)
+            val richMovie = if (isSeries) null else db.catalogDao().movieById(item.id)
+            val richSeries = if (isSeries) db.catalogDao().seriesById(item.id) else null
+            val ratingVal = richMovie?.rating ?: richSeries?.rating
+            val directorVal = richMovie?.director ?: richSeries?.director
+            val castJson = richMovie?.castJson ?: richSeries?.castJson
+            val genreVal = richMovie?.genres ?: richSeries?.genres
+            withContext(Dispatchers.Main) {
+                if (selectedItem?.id != item.id) return@withContext
+                if (ratingVal != null) {
+                    rating.visibility = View.VISIBLE
+                    rating.text = String.format(Locale.getDefault(), "★ %.1f", ratingVal)
+                }
+                if (genreVal != null && genreFromMeta == null) {
+                    meta.text = (metaParts + genreVal).joinToString(" · ")
+                }
+                if (!directorVal.isNullOrBlank()) {
+                    director.visibility = View.VISIBLE
+                    director.text = "${getString(R.string.ui_director)} : $directorVal"
+                }
+                val names = parseCastNames(castJson)
+                if (names.isNotEmpty()) {
+                    cast.visibility = View.VISIBLE
+                    cast.text = "${getString(R.string.ui_cast)} : ${names.joinToString(", ")}"
+                }
+            }
+        }
+    }
+
+    /** "1 h 52" / "45 min" — the prototype duration format. */
+    private fun formatDurationHm(durationMs: Long): String {
+        val totalMin = (durationMs / 60000).toInt()
+        return if (totalMin >= 60) "${totalMin / 60} h ${"%02d".format(totalMin % 60)}"
+        else "$totalMin min"
+    }
+
+    /** castJson is a JSON array of cast names (see MovieEntity). */
+    private fun parseCastNames(castJson: String?): List<String> {
+        if (castJson.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(castJson)
+            (0 until arr.length()).mapNotNull { i ->
+                when (val v = arr.get(i)) {
+                    is String -> v
+                    is org.json.JSONObject -> v.optString("name").takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun playSelected() {
@@ -292,7 +389,10 @@ class VodActivity : FullScreenActivity() {
     private fun openVodPackageManage(name: String) {
         ManageDialog(
             this,
-            ManageDialog.Mode.VodPackage(name, packages)
+            ManageDialog.Mode.VodPackage(
+                name, packages,
+                allItems.count { it.category == name }
+            )
         ) { load() }.show()
     }
 

@@ -42,10 +42,15 @@
 
         <!-- Splash: the launcher activity. Logo + three promises,
              1.5 seconds (or tap), then Add list or Live TV.
-             Force landscape + full screen like every screen (UI_SPEC §2). -->
+             Force landscape + full screen like every screen (UI_SPEC §2).
+             android:theme = Theme.ZenoTv.Splash: the starting window
+             already shows the logo (bg_splash_window), so the user
+             never sees a blank navy window while the app starts;
+             SplashActivity switches back to Theme.ZenoTv in onCreate. -->
         <activity
             android:name=".ui.SplashActivity"
             android:exported="true"
+            android:theme="@style/Theme.ZenoTv.Splash"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>

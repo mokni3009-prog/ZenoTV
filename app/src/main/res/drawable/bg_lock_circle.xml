@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Prototype .fs-lock: 74px circle, gold border. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="#8002061A"/>
+    <stroke android:width="2dp" android:color="#ffc94d"/>
+</shape>

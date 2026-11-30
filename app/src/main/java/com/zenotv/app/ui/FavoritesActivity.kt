@@ -4,15 +4,18 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.SurfaceView
 import android.view.View
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
 import com.zenotv.app.data.ContentKind
 import com.zenotv.app.data.LibraryItemEntity
+import com.zenotv.app.player.EngineState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,6 +34,8 @@ class FavoritesActivity : FullScreenActivity() {
     private lateinit var favFilmsList: RecyclerView
     private lateinit var favSeriesList: RecyclerView
     private lateinit var previewSurface: SurfaceView
+    private lateinit var previewArt: ImageView
+    private lateinit var previewArtIni: TextView
     private lateinit var previewName: TextView
 
     private var favChannels: List<LibraryItemEntity> = emptyList()
@@ -43,15 +48,14 @@ class FavoritesActivity : FullScreenActivity() {
         onStar = { item -> removeFavorite(item) },
         onLongPress = { item -> openChannelMenu(item) }
     )
-    private val filmsAdapter = ChannelRowAdapter(
-        emptyList(), null,
-        onClick = { item -> openDetail(item, isSeries = false) },
-        onStar = { item -> removeFavorite(item) }
+    // Prototype .fav-posters: poster grids (88px), not text rows.
+    private val filmsAdapter = FavPosterAdapter(
+        emptyList(),
+        onClick = { item -> openDetail(item, isSeries = false) }
     )
-    private val seriesAdapter = ChannelRowAdapter(
-        emptyList(), null,
-        onClick = { item -> openDetail(item, isSeries = true) },
-        onStar = { item -> removeFavorite(item) }
+    private val seriesAdapter = FavPosterAdapter(
+        emptyList(),
+        onClick = { item -> openDetail(item, isSeries = true) }
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,14 +67,25 @@ class FavoritesActivity : FullScreenActivity() {
         favFilmsList = findViewById(R.id.favFilmsList)
         favSeriesList = findViewById(R.id.favSeriesList)
         previewSurface = findViewById(R.id.favPreviewSurface)
+        previewArt = findViewById(R.id.favPreviewArt)
+        previewArtIni = findViewById(R.id.favPreviewArtIni)
         previewName = findViewById(R.id.favPreviewName)
 
         favChannelsList.layoutManager = LinearLayoutManager(this)
         favChannelsList.adapter = channelsAdapter
-        favFilmsList.layoutManager = LinearLayoutManager(this)
+        // Poster grids: 88px posters, 4 per row in a ~370dp column.
+        favFilmsList.layoutManager = GridLayoutManager(this, 4)
         favFilmsList.adapter = filmsAdapter
-        favSeriesList.layoutManager = LinearLayoutManager(this)
+        favSeriesList.layoutManager = GridLayoutManager(this, 4)
         favSeriesList.adapter = seriesAdapter
+        // Preview art covers the idle surface; hidden while Playing.
+        lifecycleScope.launch {
+            ZenoTvApp.controller.uiState.collect { state ->
+                val playing = state.engineState is EngineState.Playing
+                previewArt.visibility = if (playing) View.GONE else View.VISIBLE
+                previewArtIni.visibility = if (playing) View.GONE else View.VISIBLE
+            }
+        }
 
         previewSurface.setOnClickListener {
             selectedChannel?.let { ContentStore.openPlayer(this, it, isLive = true) }
@@ -127,8 +142,12 @@ class FavoritesActivity : FullScreenActivity() {
                 it.kind == ContentKind.SERIES.name || it.kind == ContentKind.EPISODE.name
             }
             channelsAdapter.submit(favChannels, selectedChannel?.id)
-            filmsAdapter.submit(films, null)
-            seriesAdapter.submit(series, null)
+            filmsAdapter.submit(films)
+            seriesAdapter.submit(series)
+            // Prototype .badge-cnt: count badges at the end of each head.
+            findViewById<TextView>(R.id.favChannelsCount).text = favChannels.size.toString()
+            findViewById<TextView>(R.id.favFilmsCount).text = films.size.toString()
+            findViewById<TextView>(R.id.favSeriesCount).text = series.size.toString()
             findViewById<View>(R.id.favChannelsEmpty).visibility =
                 if (favChannels.isEmpty()) View.VISIBLE else View.GONE
             findViewById<View>(R.id.favFilmsEmpty).visibility =
@@ -159,6 +178,11 @@ class FavoritesActivity : FullScreenActivity() {
         channelsAdapter.submit(favChannels, item.id)
         previewName.text = item.title
         previewName.isSelected = true
+        val hue = PosterArt.hueFor(item.title, item.category)
+        previewArt.setImageDrawable(PosterArt.artDrawable(this, hue, 480, 208))
+        previewArtIni.text = PosterArt.initialsFor(item.title, item.category)
+        previewArt.visibility = View.VISIBLE
+        previewArtIni.visibility = View.VISIBLE
         ZenoTvApp.controller.attachSurface(previewSurface)
         ZenoTvApp.controller.play(ContentStore.playSourceOf(item, isLive = true))
     }

@@ -2,6 +2,9 @@
 <resources>
     <style name="Theme.ZenoTv" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="android:windowBackground">@color/zeno_bg</item>
+        <!-- Prototype font: Cairo everywhere (serif is set per-view for titles). -->
+        <item name="android:fontFamily">@font/cairo</item>
+        <item name="fontFamily">@font/cairo</item>
         <item name="android:textColor">@color/zeno_text</item>
         <item name="android:textColorSecondary">@color/zeno_text2</item>
         <item name="colorPrimary">@color/zeno_cyan</item>
@@ -11,5 +14,16 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <!-- Launcher theme for the splash ONLY (see bg_splash_window.xml):
+         the starting window shows the logo from the first frame instead
+         of the solid navy @color/zeno_bg (the ~4 s blank screen on the
+         coach's phone). SplashActivity switches back to Theme.ZenoTv
+         in onCreate, before super.onCreate. -->
+    <style name="Theme.ZenoTv.Splash" parent="Theme.ZenoTv">
+        <item name="android:windowBackground">@drawable/bg_splash_window</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
     </style>
 </resources>

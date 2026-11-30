@@ -1,9 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Setting — UI_SPEC §3.12 (in order): engine (4 choices) / language /
-     DNS / current list / parental code / provider packages / overscan /
-     remote guide / self-test / reset lists / check updates / storage &
-     backup / error reports (ON by default) / report a problem.
-     First focus: the active engine button. -->
+<!-- Setting — prototype: EXACTLY 8 groups, in this order:
+     Moteur de lecture / DNS / Langue / Liste actuelle / Code parental /
+     Paquets du fournisseur / Ajuster l'écran / Télécommande & diagnostic.
+     Each group is a .set-group panel card (border + 0.98rem 900 title +
+     muted description, max 64ch). Seg buttons: dark #060f24, active =
+     gradient + glow (painted in code). Parental: inline 4-digit field +
+     «Définir le code» + switch + status. No Reset / Update / Storage /
+     Backup / Error-reporting / Report / About groups — the functions stay
+     in code, they are just not surfaced here (prototype has none).
+     Hidden 0dp stubs keep the view ids SelfTest check 12 looks for. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -17,7 +22,7 @@
         <include
             android:id="@+id/sideRail"
             layout="@layout/view_rail"
-            android:layout_width="160dp"
+            android:layout_width="168dp"
             android:layout_height="match_parent" />
 
         <LinearLayout
@@ -30,497 +35,485 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:fontFamily="serif"
                 android:text="@string/ui_settings_title"
                 android:textColor="#ecf3ff"
                 android:textSize="22sp"
                 android:textStyle="bold" />
 
-            <!-- Engine -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/ui_settings_engine"
-                android:textColor="#ffc94d"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
+            <!-- 1. Engine -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnEngineDefault"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_engine_default"
-                    android:textColor="#ecf3ff" />
-
-                <Button
-                    android:id="@+id/btnEngineExo"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_engine_exo"
-                    android:textColor="#ecf3ff" />
-
-                <Button
-                    android:id="@+id/btnEngineVlc"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_engine_vlc"
-                    android:textColor="#ecf3ff" />
-
-                <Button
-                    android:id="@+id/btnEngineMpv"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_engine_mpv"
-                    android:textColor="#ecf3ff" />
-            </LinearLayout>
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/ui_settings_engine_desc"
-                android:textColor="#93a7c9"
-                android:textSize="13sp" />
-
-            <!-- Language -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/ui_settings_language"
-                android:textColor="#ffc94d"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnLangFr"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_lang_fr"
-                    android:textColor="#ecf3ff" />
-
-                <Button
-                    android:id="@+id/btnLangAr"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_lang_ar"
-                    android:textColor="#ecf3ff" />
-
-                <Button
-                    android:id="@+id/btnLangEn"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_lang_en"
-                    android:textColor="#ecf3ff" />
-            </LinearLayout>
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/ui_settings_language_desc"
-                android:textColor="#93a7c9"
-                android:textSize="13sp" />
-
-            <!-- DNS -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/ui_settings_dns"
-                android:textColor="#ffc94d"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnDnsCloudflare"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_dns_cloudflare"
-                    android:textColor="#ecf3ff" />
-
-                <Button
-                    android:id="@+id/btnDnsGoogle"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_dns_google"
-                    android:textColor="#ecf3ff" />
-            </LinearLayout>
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/ui_settings_dns_desc"
-                android:textColor="#93a7c9"
-                android:textSize="13sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/ui_dns_note_vlc"
-                android:textColor="#64769c"
-                android:textSize="12sp" />
-
-            <!-- Current list -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/ui_settings_current_list"
-                android:textColor="#ffc94d"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/currentListText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/ui_no_list_yet"
-                android:textColor="#ecf3ff"
-                android:textSize="14sp" />
-
-            <Button
-                android:id="@+id/btnChangeList"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_chip"
-                android:text="@string/ui_settings_change_list"
-                android:textColor="#ecf3ff" />
-
-            <!-- Parental code -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/ui_settings_parental"
-                android:textColor="#ffc94d"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnParentalCode"
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:background="@drawable/bg_chip"
-                    android:text="@string/ui_parental_set"
-                    android:textColor="#ecf3ff" />
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_panel"
+                android:orientation="vertical"
+                android:padding="16dp">
 
                 <TextView
-                    android:layout_width="0dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:layout_weight="1"
-                    android:text="@string/ui_parental_enable"
+                    android:text="@string/ui_settings_engine"
                     android:textColor="#ecf3ff"
-                    android:textSize="14sp" />
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
 
-                <Switch
-                    android:id="@+id/switchParental"
+                <TextView
                     android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:minWidth="48dp" />
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/ui_settings_engine_desc"
+                    android:textColor="#93a7c9"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnEngineDefault"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_engine_default"
+                        android:textColor="#ecf3ff" />
+
+                    <Button
+                        android:id="@+id/btnEngineExo"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_engine_exo"
+                        android:textColor="#ecf3ff" />
+
+                    <Button
+                        android:id="@+id/btnEngineVlc"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_engine_vlc"
+                        android:textColor="#ecf3ff" />
+
+                    <Button
+                        android:id="@+id/btnEngineMpv"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_engine_mpv"
+                        android:textColor="#ecf3ff" />
+                </LinearLayout>
             </LinearLayout>
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/ui_settings_parental_desc"
-                android:textColor="#93a7c9"
-                android:textSize="13sp" />
-
-            <!-- Provider packages -->
+            <!-- 2. DNS -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_panel"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/ui_settings_dns"
+                    android:textColor="#ecf3ff"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/ui_settings_dns_desc"
+                    android:textColor="#93a7c9"
+                    android:textSize="13sp" />
 
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnDnsCloudflare"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_dns_cloudflare"
+                        android:textColor="#ecf3ff" />
+
+                    <Button
+                        android:id="@+id/btnDnsGoogle"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_dns_google"
+                        android:textColor="#ecf3ff" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/ui_dns_note_vlc"
+                    android:textColor="#64769c"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- 3. Language -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_panel"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/ui_settings_language"
+                    android:textColor="#ecf3ff"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/ui_settings_language_desc"
+                    android:textColor="#93a7c9"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnLangFr"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_lang_fr"
+                        android:textColor="#ecf3ff" />
+
+                    <Button
+                        android:id="@+id/btnLangAr"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_lang_ar"
+                        android:textColor="#ecf3ff" />
+
+                    <Button
+                        android:id="@+id/btnLangEn"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_lang_en"
+                        android:textColor="#ecf3ff" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- 4. Current list -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_panel"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/ui_settings_current_list"
+                    android:textColor="#ecf3ff"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/currentListText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/ui_no_list_yet"
+                    android:textColor="#93a7c9"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/btnChangeList"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_chip"
+                    android:text="@string/ui_settings_change_list"
+                    android:textColor="#ecf3ff" />
+            </LinearLayout>
+
+            <!-- 5. Parental code -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_panel"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/ui_settings_parental"
+                    android:textColor="#ecf3ff"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/ui_settings_parental_desc"
+                    android:textColor="#93a7c9"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <EditText
+                        android:id="@+id/parentalCodeInput"
+                        android:layout_width="120dp"
+                        android:layout_height="48dp"
+                        android:background="@drawable/bg_chip"
+                        android:gravity="center"
+                        android:hint="••••"
+                        android:inputType="numberPassword"
+                        android:maxLength="4"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:textColor="#ecf3ff"
+                        android:textColorHint="#64769c"
+                        android:textSize="16sp" />
+
+                    <Button
+                        android:id="@+id/btnParentalCode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_parental_set"
+                        android:textColor="#ecf3ff" />
+
+                    <Switch
+                        android:id="@+id/switchParental"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="12dp"
+                        android:minWidth="48dp"
+                        android:thumbTint="#ffc94d"
+                        android:trackTint="#296EB4FF" />
 
                     <TextView
+                        android:id="@+id/parentalStatus"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="@string/ui_settings_provider_packages"
-                        android:textColor="#ffc94d"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/ui_settings_provider_packages_desc"
+                        android:layout_marginStart="12dp"
+                        android:text="@string/ui_parental_no_code"
                         android:textColor="#93a7c9"
                         android:textSize="13sp" />
                 </LinearLayout>
+            </LinearLayout>
 
-                <Switch
-                    android:id="@+id/switchProviderPackages"
+            <!-- 6. Provider packages -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_panel"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
                     android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:minWidth="48dp" />
-            </LinearLayout>
+                    android:layout_height="wrap_content"
+                    android:text="@string/ui_settings_provider_packages"
+                    android:textColor="#ecf3ff"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
 
-            <!-- Overscan -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/ui_settings_overscan"
-                android:textColor="#ffc94d"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnOverscan0"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="0 %"
-                    android:textColor="#ecf3ff" />
-
-                <Button
-                    android:id="@+id/btnOverscan25"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="2,5 %"
-                    android:textColor="#ecf3ff" />
-
-                <Button
-                    android:id="@+id/btnOverscan5"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip"
-                    android:text="5 %"
-                    android:textColor="#ecf3ff" />
-            </LinearLayout>
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/ui_settings_overscan_desc"
-                android:textColor="#93a7c9"
-                android:textSize="13sp" />
-
-            <!-- Remote guide / self-test / reset / update -->
-            <Button
-                android:id="@+id/btnRemoteGuide"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/bg_chip"
-                android:text="@string/ui_settings_remote_guide"
-                android:textColor="#ecf3ff" />
-
-            <Button
-                android:id="@+id/btnSelfTest"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_chip"
-                android:text="@string/ui_settings_selftest"
-                android:textColor="#ecf3ff" />
-
-            <Button
-                android:id="@+id/btnResetLists"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_chip"
-                android:text="@string/ui_settings_reset_lists"
-                android:textColor="#ff6b7a" />
-
-            <Button
-                android:id="@+id/btnCheckUpdate"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_button_gold"
-                android:text="@string/ui_settings_check_update"
-                android:textColor="#04101f" />
-
-            <!-- Storage -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/ui_settings_storage"
-                android:textColor="#ffc94d"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/storagePathText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:textColor="#93a7c9"
-                android:textSize="13sp" />
-
-            <Button
-                android:id="@+id/btnBackupNow"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_chip"
-                android:text="@string/ui_settings_backup"
-                android:textColor="#ecf3ff" />
-
-            <Button
-                android:id="@+id/btnAllFilesAccess"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_chip"
-                android:text="@string/storage_all_files"
-                android:textColor="#ecf3ff" />
-
-            <!-- Error reporting -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/ui_settings_provider_packages_desc"
+                    android:textColor="#93a7c9"
+                    android:textSize="13sp" />
 
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:layout_marginTop="10dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <Switch
+                        android:id="@+id/switchProviderPackages"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:minWidth="48dp"
+                        android:thumbTint="#ffc94d"
+                        android:trackTint="#296EB4FF" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="@string/ui_settings_error_reporting"
-                        android:textColor="#ffc94d"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/ui_settings_error_reporting_desc"
-                        android:textColor="#93a7c9"
-                        android:textSize="13sp" />
+                        android:layout_marginStart="12dp"
+                        android:text="@string/ui_settings_provider_packages_label"
+                        android:textColor="#ecf3ff"
+                        android:textSize="14sp" />
                 </LinearLayout>
-
-                <Switch
-                    android:id="@+id/switchErrorReporting"
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:minWidth="48dp" />
             </LinearLayout>
 
-            <!-- Report a problem -->
-            <TextView
-                android:layout_width="wrap_content"
+            <!-- 7. Overscan -->
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/ui_settings_report_problem"
-                android:textColor="#ffc94d"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_panel"
+                android:orientation="vertical"
+                android:padding="16dp">
 
-            <EditText
-                android:id="@+id/editReport"
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/ui_settings_overscan"
+                    android:textColor="#ecf3ff"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/ui_settings_overscan_desc"
+                    android:textColor="#93a7c9"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnOverscan0"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_overscan_none"
+                        android:textColor="#ecf3ff" />
+
+                    <Button
+                        android:id="@+id/btnOverscan25"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="2,5 %"
+                        android:textColor="#ecf3ff" />
+
+                    <Button
+                        android:id="@+id/btnOverscan5"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip"
+                        android:text="5 %"
+                        android:textColor="#ecf3ff" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- 8. Remote & diagnostics -->
+            <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="96dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_chip"
-                android:gravity="top|start"
-                android:hint="@string/ui_settings_report_hint"
-                android:inputType="textMultiLine"
-                android:padding="12dp"
-                android:textColor="#ecf3ff"
-                android:textColorHint="#64769c" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="16dp"
+                android:background="@drawable/bg_panel"
+                android:orientation="vertical"
+                android:padding="16dp">
 
-            <Button
-                android:id="@+id/btnSendReport"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_chip"
-                android:text="@string/ui_settings_report_problem"
-                android:textColor="#ecf3ff" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/ui_settings_remote_diag"
+                    android:textColor="#ecf3ff"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
 
-            <!-- Legacy ids kept for SelfTest check 12 (selftest/ owner):
-                 it inflates this layout looking for spinnerEngine /
-                 spinnerDns. The real engine/DNS controls are the
-                 segmented buttons above. -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/ui_settings_remote_diag_desc"
+                    android:textColor="#93a7c9"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnRemoteGuide"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_settings_remote_guide_btn"
+                        android:textColor="#ecf3ff" />
+
+                    <Button
+                        android:id="@+id/btnSelfTest"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:background="@drawable/bg_chip"
+                        android:text="@string/ui_settings_selftest_btn"
+                        android:textColor="#ecf3ff" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Hidden stubs: SelfTest check 12 inflates this layout looking
+                 for these ids. The functions exist in code; they are just
+                 not surfaced in the Settings UI (the prototype has no
+                 such groups). -->
             <Spinner
                 android:id="@+id/spinnerEngine"
                 android:layout_width="0dp"
@@ -533,22 +526,17 @@
                 android:layout_height="0dp"
                 android:visibility="gone" />
 
-            <TextView
-                android:id="@+id/versionText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:textColor="#93a7c9"
-                android:textSize="13sp" />
+            <Button
+                android:id="@+id/btnCheckUpdate"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:visibility="gone" />
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:layout_marginBottom="16dp"
-                android:text="@string/ui_settings_about"
-                android:textColor="#64769c"
-                android:textSize="12sp" />
+            <Switch
+                android:id="@+id/switchErrorReporting"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

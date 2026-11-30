@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Splash — UI_SPEC §3.1: 1.5 s, official clean logo (zeno_tv_logo),
-     "Zeno TV" with cyan glow, the three promises in French in rounded
-     chips (no ✦ symbol), loading bar (min 300px / 50%, 5px, gradient
-     thumb sliding 1.5 s). Any tap / key skips. Shown on every reopen. -->
+<!-- Splash — prototype: 1.5 s, official clean logo (zeno_tv_logo, corners
+     transparent — the app name is INSIDE the logo image, no text under it),
+     the three promises in pills with a gradient "•" (no ✦ symbol),
+     loading bar (min 300px / 50%, 5px, gradient thumb 40% sliding 1.5 s).
+     Radial cyan + gold glows over the navy gradient. Any tap / key skips. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/splashRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#020f2f">
+    android:background="@drawable/bg_splash">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -18,29 +19,20 @@
 
         <ImageView
             android:id="@+id/splashLogo"
-            android:layout_width="160dp"
-            android:layout_height="160dp"
+            android:layout_width="230dp"
+            android:layout_height="230dp"
             android:contentDescription="@string/app_name"
             android:src="@drawable/zeno_tv_logo" />
-
-        <TextView
-            android:id="@+id/splashName"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="@string/app_name"
-            android:textColor="#ecf3ff"
-            android:textSize="32sp"
-            android:textStyle="bold" />
 
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="32dp"
+            android:layout_marginTop="28dp"
             android:gravity="center_horizontal"
             android:orientation="horizontal">
 
             <TextView
+                android:id="@+id/splashPromise1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_chip"
@@ -53,6 +45,7 @@
                 android:textSize="14sp" />
 
             <TextView
+                android:id="@+id/splashPromise2"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
@@ -66,6 +59,7 @@
                 android:textSize="14sp" />
 
             <TextView
+                android:id="@+id/splashPromise3"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
@@ -79,14 +73,19 @@
                 android:textSize="14sp" />
         </LinearLayout>
 
-        <ProgressBar
-            android:id="@+id/splashProgress"
-            style="?android:attr/progressBarStyleHorizontal"
+        <!-- Prototype .splash-bar: 300px track, 40% gradient thumb sliding. -->
+        <FrameLayout
+            android:id="@+id/splashBarTrack"
             android:layout_width="300dp"
             android:layout_height="5dp"
             android:layout_marginTop="48dp"
-            android:max="100"
-            android:progress="0"
-            android:progressTint="#ffc94d" />
+            android:background="@drawable/bg_progress_track">
+
+            <View
+                android:id="@+id/splashBarThumb"
+                android:layout_width="120dp"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_button_gold" />
+        </FrameLayout>
     </LinearLayout>
 </FrameLayout>

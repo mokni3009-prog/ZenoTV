@@ -21,7 +21,7 @@ import com.zenotv.app.R
 enum class RailSection { LIVE, MOVIES, SERIES, FAVORITES, SETTINGS, PROFILES }
 
 object SideRail {
-    private const val EXPANDED_DP = 160
+    private const val EXPANDED_DP = 168
     private const val COLLAPSED_DP = 62
 
     fun bind(activity: FullScreenActivity, active: RailSection, collapsed: Boolean) {
@@ -41,11 +41,15 @@ object SideRail {
             val isActive = section == active
             if (isActive) {
                 UiTheme.applyActiveBackground(item, activity)
+                label?.paint?.shader = null
                 label?.setTextColor(UiTheme.darkTextInt)
                 icon?.setColorFilter(UiTheme.darkTextInt)
             } else {
                 item.background = null
+                // Prototype .rail a span: gradient text (gold -> cyan).
+                label?.paint?.shader = null
                 label?.setTextColor(UiTheme.textInt)
+                label?.let { PosterArt.applyGradientText(it) }
                 icon?.setColorFilter(UiTheme.goldInt)
             }
             item.setOnFocusChangeListener { v, hasFocus ->

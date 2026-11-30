@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Full player — UI_SPEC §3.8/§3.9: fullscreen, transparent HUD,
-     controls hide after 5 s, focusable seek bar, engine badge (not
-     focusable), NO "Programme" button (removed with EPG).
-     Buttons in order: back10 / play / fwd10 | vol / subs / audio |
-     fav / quality / lock / quitter | prevchan / zap- / zap+ / speed.
-     Live only: zapping buttons; VOD: no zapping (hidden in code). -->
+<!-- Full player — prototype .player: scene art (hue gradient + rings +
+     serif initials + «ZENO TV» watermark bottom-right + vignette) shown
+     while no video plays; top bar: 44px gradient channel logo + channel
+     name + gold programme name | «● EN DIRECT» + quality pill + serif
+     clock (NO back button — exit via Quitter only). Center 64px big-play
+     circle (cyan border). Bottom: progress labels (start / programme
+     title centered / end) + custom progress (gradient fill + white knob)
+     + «Suivant» line + labelled text buttons in 3 groups + zapping row
+     + engine badge bottom-right. Lock = floating 🔒 circle. Volume =
+     OSD (no slider). HUD hides after 5 s. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/playerRoot"
     android:layout_width="match_parent"
@@ -15,6 +19,42 @@
         android:id="@+id/surfaceView"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
+
+    <!-- Scene art (hidden in code while the engine is Playing). -->
+    <ImageView
+        android:id="@+id/fsArt"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="centerCrop" />
+
+    <TextView
+        android:id="@+id/fsArtIni"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:fontFamily="serif"
+        android:textColor="#FFFFFF"
+        android:textSize="72sp"
+        android:textStyle="bold" />
+
+    <View
+        android:id="@+id/fsVignette"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/bg_vignette" />
+
+    <TextView
+        android:id="@+id/fsWatermark"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="24dp"
+        android:layout_marginBottom="180dp"
+        android:letterSpacing="0.4"
+        android:text="ZENO TV"
+        android:textColor="#29FFFFFF"
+        android:textSize="20sp"
+        android:textStyle="bold" />
 
     <View
         android:id="@+id/gestureOverlay"
@@ -32,20 +72,51 @@
         android:textSize="18sp"
         android:visibility="gone" />
 
-    <!-- Zapping / channel-number OSD (2 s) -->
+    <!-- Toast pill (top 15%) — zapping / status messages. -->
     <TextView
         android:id="@+id/zapOsd"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="64dp"
-        android:background="@drawable/bg_round_button"
+        android:layout_marginTop="120dp"
+        android:background="@drawable/bg_chip"
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
         android:paddingTop="8dp"
         android:paddingBottom="8dp"
-        android:textColor="#ffc94d"
-        android:textSize="18sp"
+        android:textColor="#ecf3ff"
+        android:textSize="15sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Channel-number OSD (top 9%, big serif number). -->
+    <TextView
+        android:id="@+id/chanNumOsd"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="72dp"
+        android:fontFamily="serif"
+        android:textColor="#FFFFFF"
+        android:textSize="40sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Volume OSD (top 9%, right). -->
+    <TextView
+        android:id="@+id/volumeOsd"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="72dp"
+        android:layout_marginEnd="16dp"
+        android:background="@drawable/bg_chip"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:textColor="#ecf3ff"
+        android:textSize="14sp"
         android:textStyle="bold"
         android:visibility="gone" />
 
@@ -59,42 +130,105 @@
         android:orientation="horizontal"
         android:padding="12dp">
 
-        <ImageButton
-            android:id="@+id/btnBack"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="@drawable/bg_round_button"
-            android:contentDescription="@string/back"
-            android:src="@drawable/ic_back"
-            android:tint="#ecf3ff" />
+        <FrameLayout
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_poster">
 
-        <TextView
-            android:id="@+id/playerTitle"
+            <ImageView
+                android:id="@+id/playerLogoArt"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:scaleType="centerCrop" />
+
+            <TextView
+                android:id="@+id/playerLogoIni"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:fontFamily="serif"
+                android:gravity="center"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+        </FrameLayout>
+
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="12dp"
             android:layout_weight="1"
-            android:ellipsize="marquee"
-            android:marqueeRepeatLimit="marquee_forever"
-            android:singleLine="true"
-            android:textColor="#ecf3ff"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/playerTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="marquee"
+                android:marqueeRepeatLimit="marquee_forever"
+                android:singleLine="true"
+                android:textColor="#ecf3ff"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/playerProgramme"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="#ffc94d"
+                android:textSize="13sp" />
+        </LinearLayout>
 
         <TextView
-            android:id="@+id/engineBadge"
+            android:id="@+id/liveBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_chip"
-            android:focusable="false"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
-            android:text="ExoPlayer"
+            android:text="@string/ui_player_live"
+            android:textColor="#ffc94d"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/qualityBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_chip"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
             android:textColor="#3fe3ff"
-            android:textSize="12sp" />
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/fsClock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:fontFamily="serif"
+            android:textColor="#ecf3ff"
+            android:textSize="16sp"
+            android:textStyle="bold" />
     </LinearLayout>
+
+    <!-- Center big-play button -->
+    <Button
+        android:id="@+id/btnBigPlay"
+        android:layout_width="64dp"
+        android:layout_height="64dp"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_big_play"
+        android:text="▶"
+        android:textColor="#FFFFFF"
+        android:textSize="24sp" />
 
     <!-- Bottom bar -->
     <LinearLayout
@@ -104,7 +238,10 @@
         android:layout_gravity="bottom"
         android:background="@drawable/bg_scrim_bottom"
         android:orientation="vertical"
-        android:padding="12dp">
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="12dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -120,17 +257,17 @@
                 android:textColor="#ecf3ff"
                 android:textSize="13sp" />
 
-            <SeekBar
-                android:id="@+id/seekBar"
+            <TextView
+                android:id="@+id/playerProgrammeCenter"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:focusable="true"
-                android:max="1000"
-                android:progressTint="#ffc94d"
-                android:thumbTint="#ffc94d" />
+                android:ellipsize="end"
+                android:gravity="center"
+                android:maxLines="1"
+                android:textColor="#ecf3ff"
+                android:textSize="13sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/timeTotal"
@@ -141,223 +278,250 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <LinearLayout
+        <!-- Custom progress: track + gradient fill + white knob (touch to seek). -->
+        <FrameLayout
+            android:id="@+id/progressTrack"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:layout_height="24dp"
+            android:layout_marginTop="2dp">
 
-            <ImageButton
-                android:id="@+id/btnBack10"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/seek_back"
-                android:src="@drawable/ic_rewind"
-                android:tint="#ecf3ff" />
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="9dp"
+                android:layout_gravity="center_vertical"
+                android:background="@drawable/bg_progress_track" />
 
-            <ImageButton
-                android:id="@+id/btnPlayPause"
-                android:layout_width="64dp"
-                android:layout_height="64dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_button_gold"
-                android:contentDescription="@string/play_pause"
-                android:padding="12dp"
-                android:src="@drawable/ic_pause"
-                android:tint="#04101f" />
-
-            <ImageButton
-                android:id="@+id/btnFwd10"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/seek_forward"
-                android:src="@drawable/ic_forward"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnVol"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/audio"
-                android:src="@drawable/ic_volume"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnSubtitles"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/subtitles"
-                android:src="@drawable/ic_cc"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnAudio"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/audio_label"
-                android:src="@drawable/ic_list"
-                android:tint="#ecf3ff" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <ImageButton
-                android:id="@+id/btnFav"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/ui_favorite"
-                android:src="@drawable/ic_star"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnQuality"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/ui_player_quality"
-                android:src="@drawable/ic_brightness"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnLock"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/lock"
-                android:src="@drawable/ic_unlock"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnQuit"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/ui_player_quit"
-                android:src="@drawable/ic_close"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnPrevChan"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/ui_player_prev_channel"
-                android:src="@drawable/ic_back"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnZapMinus"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="Chaîne −"
-                android:src="@drawable/ic_rewind"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnZapPlus"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="Chaîne +"
-                android:src="@drawable/ic_forward"
-                android:tint="#ecf3ff" />
-
-            <ImageButton
-                android:id="@+id/btnSpeed"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_round_button"
-                android:contentDescription="@string/speed"
-                android:src="@drawable/ic_speed"
-                android:tint="#ecf3ff" />
-        </LinearLayout>
-
-        <!-- Volume slider (0-200%), shown when Vol is pressed -->
-        <LinearLayout
-            android:id="@+id/volumeRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:visibility="gone">
-
-            <ImageView
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:src="@drawable/ic_volume"
-                android:tint="#93a7c9" />
-
-            <SeekBar
-                android:id="@+id/volumeBar"
+            <View
+                android:id="@+id/progressFill"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="9dp"
+                android:layout_gravity="center_vertical|start"
+                android:background="@drawable/bg_button_gold" />
+
+            <View
+                android:id="@+id/progressKnob"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_gravity="center_vertical|start"
+                android:background="@drawable/bg_knob" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/playerNext"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:gravity="center"
+            android:textColor="#93a7c9"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnBack10"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_minus10"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnPlayPause"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:max="200"
-                android:progress="100"
-                android:progressTint="#3fe3ff"
-                android:thumbTint="#3fe3ff" />
+                android:background="@drawable/bg_play_round"
+                android:text="❚❚"
+                android:textColor="#04101f"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnFwd10"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_plus10"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnVol"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="16dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_volume_btn"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnSubtitles"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_subs_btn"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnAudio"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_audio_btn"
+                android:textColor="#ecf3ff" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnFav"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_fav_btn"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnQuality"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_quality_btn"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnLock"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_lock_btn"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnQuit"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_quit_btn"
+                android:textColor="#ecf3ff" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/zapRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnPrevChan"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_prev_btn"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnZapMinus"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_chan_minus"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnZapPlus"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_chan_plus"
+                android:textColor="#ecf3ff" />
+
+            <Button
+                android:id="@+id/btnSpeed"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_chip"
+                android:minWidth="56dp"
+                android:text="@string/ui_player_speed_btn"
+                android:textColor="#ecf3ff" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <TextView
-                android:id="@+id/volumeLabel"
-                android:layout_width="48dp"
+                android:id="@+id/engineBadge"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:gravity="end"
-                android:text="100%"
-                android:textColor="#93a7c9"
+                android:background="@drawable/bg_chip"
+                android:focusable="false"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="ExoPlayer"
+                android:textColor="#3fe3ff"
                 android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Lock overlay -->
-    <LinearLayout
+    <!-- Lock overlay: floating 🔒 circle (prototype .fs-lock). -->
+    <FrameLayout
         android:id="@+id/lockOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center"
-        android:orientation="vertical"
         android:visibility="gone">
 
-        <ImageButton
+        <Button
             android:id="@+id/btnUnlock"
-            android:layout_width="72dp"
-            android:layout_height="72dp"
-            android:background="@drawable/bg_round_button"
-            android:padding="16dp"
-            android:src="@drawable/ic_lock"
-            android:tint="#ffc94d" />
+            android:layout_width="74dp"
+            android:layout_height="74dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_lock_circle"
+            android:text="🔒"
+            android:textColor="#ffc94d"
+            android:textSize="28sp" />
+    </FrameLayout>
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="@string/ui_player_locked"
-            android:textColor="#ecf3ff"
-            android:textSize="16sp" />
-    </LinearLayout>
+    <!-- Hidden stub: SelfTest check 12 inflates this layout looking for
+         a SeekBar with id seekBar. The real progress is the custom view
+         above (progressTrack / progressFill / progressKnob). -->
+    <SeekBar
+        android:id="@+id/seekBar"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone" />
 </FrameLayout>

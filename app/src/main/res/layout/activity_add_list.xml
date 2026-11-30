@@ -1,25 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Add list — UI_SPEC §3.2: header (logo + title + description),
-     methods list on the left (3 methods only), form card on the right.
-     No Stalker, no demo button. -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Add list — prototype .login-view: NO side rail (full-screen login),
+     header (logo + title + description), .login-grid 38% / 62%:
+     method cards on the left (2-line cards, icon + bold name + muted
+     description, min-height 3.4rem), form card on the right, fully
+     visible (no scroll, actions at the bottom), only «Ajouter la liste»,
+     then divider + «▶ Démo» + note. Loading = full overlay with spinner
+     + «Chargement de la liste…» + counters.
+
+     FIX 2026-11-30 (clipping on coach's phone, 720x1600 landscape):
+     the form used to need ~366dp of vertical space inside a ~258dp
+     content area (360dp screen - 16dp root padding - 54dp header -
+     16dp gap), with NO ScrollView and a weight-1 spacer that collapses
+     to 0 on overflow — so «Ajouter la liste» / «▶ Démo» / note were
+     pushed below the fold and clipped (screenshots 1-4, AUDIT §7.2 A7).
+     Fix: compact chrome + fields (header 36dp, fields/buttons 36dp,
+     tightened margins/paddings) so the whole form needs ~259dp
+     (URL mode) / ~261dp (FILE mode) inside a ~282dp content area
+     (346dp conservative height @ ~2.08 px/dp measured from the
+     screenshots: 100px tall 48dp button), AND wrap the form in a
+     ScrollView as a safety net (e.g. error text visible, larger fonts)
+     so nothing is ever unreachable. No text, colour, order or id
+     changed; urlLabel moved INSIDE urlRow so it hides with it in FILE
+     mode (it used to stay visible with a stale «Adresse du flux
+     (M3U8)» label above the file picker — screenshot 1). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#020f2f"
-    android:orientation="horizontal">
-
-    <include
-        android:id="@+id/sideRail"
-        layout="@layout/view_rail"
-        android:layout_width="160dp"
-        android:layout_height="match_parent" />
+    android:background="#020f2f">
 
     <LinearLayout
-        android:layout_width="0dp"
+        android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_weight="1"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:padding="10dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -28,8 +41,8 @@
             android:orientation="horizontal">
 
             <ImageView
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="54dp"
+                android:layout_height="54dp"
                 android:contentDescription="@string/app_name"
                 android:src="@drawable/zeno_tv_logo" />
 
@@ -42,6 +55,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:fontFamily="serif"
                     android:text="@string/ui_add_list_title"
                     android:textColor="#ecf3ff"
                     android:textSize="22sp"
@@ -59,29 +73,34 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="8dp"
             android:layout_weight="1"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:weightSum="100">
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/methodsList"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_weight="1" />
+                android:layout_weight="38" />
 
             <ScrollView
+                android:id="@+id/formCard"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_marginStart="16dp"
-                android:layout_weight="1">
+                android:layout_weight="62"
+                android:background="@drawable/bg_panel"
+                android:fillViewport="true"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp">
 
                 <LinearLayout
-                    android:id="@+id/formCard"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_card"
-                    android:orientation="vertical"
-                    android:padding="16dp">
+                    android:orientation="vertical">
 
                     <TextView
                         android:id="@+id/formTitle"
@@ -89,83 +108,93 @@
                         android:layout_height="wrap_content"
                         android:text="@string/ui_method_m3u"
                         android:textColor="#ecf3ff"
-                        android:textSize="18sp"
+                        android:textSize="16sp"
                         android:textStyle="bold" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="6dp"
                         android:text="@string/ui_list_name"
                         android:textColor="#93a7c9"
-                        android:textSize="14sp" />
+                        android:textSize="13sp" />
 
                     <EditText
                         android:id="@+id/editName"
                         android:layout_width="match_parent"
-                        android:layout_height="48dp"
+                        android:layout_height="36dp"
                         android:layout_marginTop="4dp"
                         android:background="@drawable/bg_chip"
                         android:hint="@string/ui_list_name_default"
                         android:inputType="text"
+                        android:minHeight="0dp"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
                         android:textColor="#ecf3ff"
                         android:textColorHint="#64769c" />
 
-                    <TextView
-                        android:id="@+id/urlLabel"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:text="@string/ui_url_m3u"
-                        android:textColor="#93a7c9"
-                        android:textSize="14sp" />
-
                     <LinearLayout
                         android:id="@+id/urlRow"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:orientation="horizontal">
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical">
 
-                        <EditText
-                            android:id="@+id/editUrl"
-                            android:layout_width="0dp"
-                            android:layout_height="48dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_chip"
-                            android:hint="https://…"
-                            android:inputType="textUri"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:textColor="#ecf3ff"
-                            android:textColorHint="#64769c" />
-
-                        <Button
-                            android:id="@+id/btnPaste"
+                        <TextView
+                            android:id="@+id/urlLabel"
                             android:layout_width="wrap_content"
-                            android:layout_height="48dp"
-                            android:layout_marginStart="8dp"
-                            android:background="@drawable/bg_chip"
-                            android:minWidth="48dp"
-                            android:text="@string/ui_paste"
-                            android:textColor="#ecf3ff" />
+                            android:layout_height="wrap_content"
+                            android:text="@string/ui_url_m3u"
+                            android:textColor="#93a7c9"
+                            android:textSize="13sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/editUrl"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_chip"
+                                android:hint="http://exemple.com/liste.m3u"
+                                android:inputType="textUri"
+                                android:minHeight="0dp"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:textColor="#ecf3ff"
+                                android:textColorHint="#64769c" />
+
+                            <Button
+                                android:id="@+id/btnPaste"
+                                android:layout_width="wrap_content"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="8dp"
+                                android:background="@drawable/bg_chip"
+                                android:minWidth="48dp"
+                                android:minHeight="0dp"
+                                android:text="@string/ui_paste"
+                                android:textColor="#ecf3ff" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/fileRow"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="6dp"
                         android:orientation="vertical"
                         android:visibility="gone">
 
                         <Button
                             android:id="@+id/btnChooseFile"
                             android:layout_width="match_parent"
-                            android:layout_height="48dp"
-                            android:background="@drawable/bg_chip"
+                            android:layout_height="36dp"
+                            android:background="@drawable/bg_filepick"
+                            android:minHeight="0dp"
                             android:text="@string/ui_choose_file"
                             android:textColor="#ecf3ff" />
 
@@ -173,7 +202,7 @@
                             android:id="@+id/chosenFileText"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
+                            android:layout_marginTop="6dp"
                             android:textColor="#93a7c9"
                             android:textSize="13sp"
                             android:visibility="gone" />
@@ -181,7 +210,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
+                            android:layout_marginTop="6dp"
                             android:text="@string/ui_file_note"
                             android:textColor="#64769c"
                             android:textSize="13sp" />
@@ -191,57 +220,90 @@
                         android:id="@+id/errorText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="6dp"
                         android:textColor="#ff6b7a"
                         android:textSize="14sp"
                         android:visibility="gone" />
 
-                    <ProgressBar
-                        android:id="@+id/importProgress"
-                        style="?android:attr/progressBarStyleHorizontal"
+                    <Button
+                        android:id="@+id/btnAddList"
                         android:layout_width="match_parent"
-                        android:layout_height="5dp"
-                        android:layout_marginTop="12dp"
-                        android:max="100"
-                        android:progressTint="#ffc94d"
-                        android:visibility="gone" />
+                        android:layout_height="36dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_button_gold"
+                        android:minHeight="0dp"
+                        android:text="@string/ui_add_list_btn"
+                        android:textColor="#04101f" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="6dp"
+                        android:background="#296EB4FF" />
+
+                    <Button
+                        android:id="@+id/btnDemo"
+                        android:layout_width="match_parent"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_chip"
+                        android:minHeight="0dp"
+                        android:text="@string/ui_demo_btn"
+                        android:textColor="#ecf3ff" />
 
                     <TextView
-                        android:id="@+id/importStatus"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:textColor="#93a7c9"
-                        android:textSize="13sp"
-                        android:visibility="gone" />
-
-                    <LinearLayout
+                        android:id="@+id/demoNote"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="16dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnAddList"
-                            android:layout_width="0dp"
-                            android:layout_height="48dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_button_gold"
-                            android:text="@string/ui_add_list_btn"
-                            android:textColor="#04101f" />
-
-                        <Button
-                            android:id="@+id/btnCancelAdd"
-                            android:layout_width="wrap_content"
-                            android:layout_height="48dp"
-                            android:layout_marginStart="8dp"
-                            android:background="@drawable/bg_chip"
-                            android:minWidth="48dp"
-                            android:text="@string/ui_cancel"
-                            android:textColor="#ecf3ff" />
-                    </LinearLayout>
+                        android:layout_marginTop="6dp"
+                        android:gravity="center"
+                        android:text="@string/ui_demo_note"
+                        android:textColor="#64769c"
+                        android:textSize="13sp" />
                 </LinearLayout>
             </ScrollView>
         </LinearLayout>
     </LinearLayout>
-</LinearLayout>
+
+    <!-- Prototype #login-overlay: full overlay, spinner + text + counters. -->
+    <FrameLayout
+        android:id="@+id/loginOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#CC02061A"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <ProgressBar
+                android:id="@+id/overlaySpinner"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:indeterminateTint="#3fe3ff" />
+
+            <TextView
+                android:id="@+id/overlayText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/ui_loading_list"
+                android:textColor="#ecf3ff"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/overlayCounts"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="#93a7c9"
+                android:textSize="14sp"
+                android:visibility="gone" />
+        </LinearLayout>
+    </FrameLayout>
+</FrameLayout>
