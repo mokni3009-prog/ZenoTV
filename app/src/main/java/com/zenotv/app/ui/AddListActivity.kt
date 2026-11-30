@@ -84,7 +84,14 @@ class AddListActivity : FullScreenActivity() {
     ) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
         val name = uri.lastPathSegment ?: ""
-        if (!name.endsWith(".m3u", ignoreCase = true)) {
+        // v1.0.3: accept .m3u / .m3u8 / .txt lists and extensionless
+        // names (a SAF document id has no extension at all) — the
+        // CONTENT decides whether it is a playlist; a non-playlist
+        // file still fails with the clear error in importReader.
+        val lower = name.lowercase()
+        val ok = lower.endsWith(".m3u") || lower.endsWith(".m3u8") ||
+            lower.endsWith(".txt") || !lower.contains('.')
+        if (!ok) {
             errorText.visibility = View.VISIBLE
             errorText.setText(R.string.ui_error_choose_file)
             return@registerForActivityResult

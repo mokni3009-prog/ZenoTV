@@ -11,10 +11,10 @@ import java.util.concurrent.TimeUnit
 /**
  * Configurable DNS (plan rule 12-ج, user decision 2026-11-29).
  *
- * Two providers: Cloudflare (1.1.1.1 / 1.0.0.1, DEFAULT) and
- * Google (8.8.8.8 / 8.8.4.4). The user switches between them in
- * Settings ("DNS"); the choice persists and applies to the next
- * request without a restart.
+ * Two providers: Google (8.8.8.8 / 8.8.4.4, DEFAULT — coach's order
+ * 2026-11-30) and Cloudflare (1.1.1.1 / 1.0.0.1). The user switches
+ * between them in Settings ("DNS"); the choice persists and applies
+ * to the next request without a restart.
  *
  * STRICT RULE (user's own words): the app NEVER uses the network's
  * default DNS (the DNS of the user's internet connection) for its
@@ -59,11 +59,11 @@ object DnsConfig {
 
         companion object {
             fun fromKey(key: String): Provider =
-                values().firstOrNull { it.key == key } ?: CLOUDFLARE
+                values().firstOrNull { it.key == key } ?: GOOGLE
         }
     }
 
-    /** The provider currently selected in Settings (default Cloudflare). */
+    /** The provider currently selected in Settings (default Google). */
     fun selectedProvider(): Provider = Provider.fromKey(Prefs.dnsProvider)
 
     /** The provider that answered the last successful lookup (self-test). */
@@ -129,7 +129,7 @@ object DnsConfig {
                 }
             }
             throw UnknownHostException(
-                "DNS : les deux fournisseurs (Cloudflare et Google) " +
+                "DNS : les deux fournisseurs (Google et Cloudflare) " +
                     "n'ont pas répondu pour $hostname — vérifiez la connexion. " +
                     "Cause : ${lastError?.message}"
             )

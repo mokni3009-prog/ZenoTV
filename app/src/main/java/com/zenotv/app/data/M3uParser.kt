@@ -258,8 +258,16 @@ object M3uParser {
         // error page (or any junk line) must never become entries.
         if (line.contains(' ') || line.contains('<') || line.contains('>')) return false
         // Local path or bare file name with a media extension.
-        return VIDEO_EXT.containsMatchIn(line.substringBefore('?')) ||
-            line.endsWith(".m3u8", ignoreCase = true)
+        // v1.0.3: also .m3u / .ts playlist or stream links and bare
+        // provider links such as `get.php?...` — the URL extension
+        // NEVER decides the type on its own; only the fetched
+        // content does.
+        val beforeQuery = line.substringBefore('?')
+        return VIDEO_EXT.containsMatchIn(beforeQuery) ||
+            beforeQuery.endsWith(".m3u", ignoreCase = true) ||
+            beforeQuery.endsWith(".m3u8", ignoreCase = true) ||
+            beforeQuery.endsWith(".ts", ignoreCase = true) ||
+            beforeQuery.contains("get.php", ignoreCase = true)
     }
 
     private fun titleFromUrl(url: String): String {
@@ -314,12 +322,17 @@ object M3uParser {
     }
 
     /**
-     * Whether a URL *may* be a playlist (m3u, or m3u8). A .m3u8 URL
-     * can be either a list or a single HLS stream — only fetching
-     * and sniffing its content ([ParseResult.mediaPlaylist]) decides.
+     * Whether a URL *may* be a playlist (m3u, or m3u8).
+     * Extension-agnostic (v1.0.3 — coach's order: ALL m3u/m3u8
+     * links, every extension): ANY http(s) URL may be a playlist —
+     * `get.php?...`, extensionless links, `.ts` links — only
+     * fetching and sniffing its content
+     * ([ParseResult.mediaPlaylist]) decides. A .m3u8 URL can be
+     * either a list or a single HLS stream; never gate on the
+     * extension in the URL.
      */
     fun isPlaylistUrl(url: String): Boolean {
-        val u = url.lowercase().substringBefore('?')
-        return u.endsWith(".m3u") || u.endsWith(".m3u8")
+        val u = url.trim().lowercase()
+        return u.startsWith("http://") || u.startsWith("https://")
     }
 }

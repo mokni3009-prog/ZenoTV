@@ -324,6 +324,18 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                     .build()
             )
         }
+        // HLS by content signal, not by extension (v1.0.3 — coach's
+        // order: ALL m3u/m3u8 links): ExoPlayer infers HLS from the
+        // `.m3u8` extension, so an extensionless HLS stream such as
+        // `get.php?...&output=m3u8` would be treated as progressive
+        // and fail (only the VLC fallback would then play it). Any
+        // URL that signals HLS anywhere in it (path or query, e.g.
+        // `output=m3u8`) is declared HLS explicitly. A URL with no
+        // HLS marker at all keeps extension inference and falls
+        // back to VLC on failure, as before.
+        if (source.uri.contains("m3u8", ignoreCase = true)) {
+            builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+        }
         // External subtitles (SRT/ASS/VTT beside the video or chosen by user).
         source.subtitleUri?.let { subUri ->
             val mime = when {

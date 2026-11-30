@@ -184,9 +184,117 @@ object SourceImporter {
     private val http = OkHttpClient.Builder()
         .addInterceptor(VlcUserAgent.userAgentInterceptor())
         .dns(DnsConfig.currentDns)
+        // Redirects are followed explicitly (v1.0.3: a list link may
+        // answer 301/302 to the real list — OkHttp's default is to
+        // follow, but the behaviour is load-bearing here, so it is
+        // pinned rather than left implicit).
+        .followRedirects(true)
+        .followSslRedirects(true)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    /**
+     * Text reader for a playlist byte stream, encoding-aware (v1.0.3).
+     * The type of a list is NEVER decided from its URL extension, so
+     * its bytes must be readable whatever the server sends: a BOM
+     * selects the charset (UTF-8 / UTF-16LE / UTF-16BE); otherwise
+     * the Content-Type charset is honoured (windows-1252 /
+     * ISO-8859-1 and friends); otherwise UTF-8. The stream is only
+     * peeked (mark/reset), never consumed — parsing still streams.
+     * Pure JDK, unit-testable with plain kotlinc.
+     */
+    internal fun playlistReader(
+        input: java.io.InputStream, contentType: String?
+    ): BufferedReader {
+        val buffered = if (input is java.io.BufferedInputStream) input
+        else java.io.BufferedInputStream(input)
+        buffered.mark(8)
+        val head = ByteArray(4)
+        var n = 0
+        while (n < 4) {
+            val r = buffered.read(head, n, 4 - n)
+            if (r < 0) break
+            n += r
+        }
+        buffered.reset()
+        // Java's UTF-8 / UTF-16LE decoders do NOT swallow the BOM —
+        // it would surface as a leading U+FEFF character. Consume
+        // it here so every downstream reader sees a clean stream
+        // (the parser strips a stray U+FEFF per line as a second
+        // layer of defence).
+        var hasBom = false
+        val charset: java.nio.charset.Charset = when {
+            n >= 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() &&
+                head[2] == 0xBF.toByte() -> {
+                hasBom = true
+                Charsets.UTF_8
+            }
+            n >= 2 && head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte() -> {
+                hasBom = true
+                Charsets.UTF_16LE
+            }
+            n >= 2 && head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte() -> {
+                hasBom = true
+                Charsets.UTF_16BE
+            }
+            else -> charsetFromContentType(contentType) ?: Charsets.UTF_8
+        }
+        // BufferedReader (not a bare InputStreamReader): its mark(1)
+        // / reset() replays the one peeked char from its own char
+        // buffer, so the BOM check can never invalidate the stream.
+        val reader = buffered.reader(charset).buffered()
+        if (hasBom) {
+            reader.mark(1)
+            if (reader.read() != 0xFEFF) reader.reset()
+        }
+        return reader
+    }
+
+    /** Charset from a `Content-Type: …; charset=…` header, if usable. */
+    internal fun charsetFromContentType(contentType: String?): java.nio.charset.Charset? {
+        val ct = contentType ?: return null
+        val m = Regex("charset=([^;\\s\"']+)").find(ct) ?: return null
+        return try {
+            java.nio.charset.Charset.forName(m.groupValues[1].trim())
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * True when the peeked bytes are a RAW stream, not a playlist
+     * text (v1.0.3): a `video/*` Content-Type, or MPEG-TS sync
+     * bytes (0x47 at offsets 0, 188, 376). A text error page
+     * ("Provider says: access denied…") is NOT a stream — it must
+     * still fail with a clear message, never become a phantom
+     * channel. Pure JDK, unit-testable with plain kotlinc.
+     */
+    internal fun looksLikeRawStream(
+        stream: java.io.BufferedInputStream, contentType: String?
+    ): Boolean {
+        val ct = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (ct.startsWith("video/")) return true
+        return try {
+            stream.mark(2048)
+            val buf = ByteArray(1024)
+            var read = 0
+            while (read < buf.size) {
+                val n = stream.read(buf, read, buf.size - read)
+                if (n < 0) break
+                read += n
+            }
+            stream.reset()
+            read >= 377 && buf[0] == 0x47.toByte() &&
+                buf[188] == 0x47.toByte() && buf[376] == 0x47.toByte()
+        } catch (_: Exception) {
+            try {
+                stream.reset()
+            } catch (_: Exception) {
+            }
+            false
+        }
+    }
 
     /** Default package when an entry has no group-title: "Sans groupe"
      *  — NEVER the profile/list name. A missing group must never
@@ -221,6 +329,19 @@ object SourceImporter {
      * ALWAYS visible in the message. Same privacy rule: UI-only,
      * never sent to ErrorReporter.
      *
+     * What a list link may be (v1.0.3 — coach's order: ALL m3u/m3u8
+     * links, every extension): a plain `.m3u` / `.m3u8` URL, an
+     * Xtream-style `get.php?...&output=m3u8` / `output=ts` URL, an
+     * extensionless URL, http or https, with redirects. The TYPE is
+     * NEVER decided from the URL extension — only the fetched
+     * CONTENT decides (see [importReader]): a body starting with
+     * `#EXTM3U` is a list; HLS `#EXT-X-…` markers without channel
+     * `#EXTINF` lines are a single media playlist; a raw stream
+     * body (MPEG-TS sync bytes or a `video/*` Content-Type, on
+     * EITHER the M3U or the M3U8 path — bytes that can only be a
+     * stream) is a single channel. A text body that is none of
+     * those is a clear error, never a phantom channel.
+     *
      * Privacy (strict): the server-error snippet below is shown in
      * the UI ONLY (via [ImportProgress.Failed] → errorText). It is
      * NEVER sent to ErrorReporter — there is no ErrorReporter call
@@ -244,11 +365,19 @@ object SourceImporter {
                     onProgress(ImportProgress.Failed(msg))
                     return@withContext null
                 }
-                val reader = resp.body?.byteStream()?.bufferedReader()
+                val rawStream = resp.body?.byteStream()
                     ?: run {
                         onProgress(ImportProgress.Failed("Réponse vide du serveur"))
                         return@withContext null
                     }
+                // Raw-stream sniff on the BYTES, before any text
+                // decoding: a raw .ts stream is binary, not playlist
+                // text. Runs on BOTH paths — TS bytes / video/*
+                // can only be a stream, never an error page.
+                val buffered = rawStream.buffered()
+                val forceSingle =
+                    looksLikeRawStream(buffered, resp.header("Content-Type"))
+                val reader = playlistReader(buffered, resp.header("Content-Type"))
                 // 884 only: peek at the first chars (mark/reset, the
                 // stream is NOT consumed) so that, if the body turns
                 // out not to be a list, the failure message can show
@@ -259,7 +388,7 @@ object SourceImporter {
                 if (resp.code == HTTP_884_ACCEPTED) {
                     httpFailure = HTTP_884_ACCEPTED to peekSnippet(reader)
                 }
-                importReader(profileId, url, reader, db, onProgress, httpFailure)
+                importReader(profileId, url, reader, db, onProgress, httpFailure, forceSingle)
             }
         } catch (e: Exception) {
             onProgress(ImportProgress.Failed(safeImportMessage(e)))
@@ -269,7 +398,9 @@ object SourceImporter {
 
     /**
      * m3u8 link: a channel list (imported as a list) or a single HLS
-     * stream (imported as one channel). The content decides.
+     * stream (imported as one channel). The content decides — the
+     * URL extension never does. A raw stream body (no playlist text
+     * at all) also becomes one channel.
      */
     suspend fun importM3u8Url(
         profileId: String, url: String, db: AppDatabase,
@@ -283,9 +414,9 @@ object SourceImporter {
     ): ImportResult? = withContext(Dispatchers.IO) {
         val reader = try {
             if (uri.scheme == "file") {
-                java.io.File(uri.path ?: "").bufferedReader()
+                playlistReader(java.io.FileInputStream(java.io.File(uri.path ?: "")), null)
             } else {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()
+                context.contentResolver.openInputStream(uri)?.let { playlistReader(it, null) }
                     ?: run {
                         onProgress(ImportProgress.Failed("Impossible de lire le fichier"))
                         return@withContext null
@@ -322,30 +453,27 @@ object SourceImporter {
     private suspend fun importReader(
         profileId: String, sourceRef: String, reader: BufferedReader,
         db: AppDatabase, onProgress: (ImportProgress) -> Unit,
-        httpFailure: Pair<Int, String>? = null
+        httpFailure: Pair<Int, String>? = null,
+        forceSingleStream: Boolean = false
     ): ImportResult? {
         // Phase 1 — DISCOVERY: parse the whole list, count exactly.
-        val parsed = M3uParser.parse(reader) { scanned ->
-            onProgress(ImportProgress.Discovering(scanned))
-        }
-        val entries = when {
-            parsed.mediaPlaylist -> {
-                // Single HLS stream: one channel. Its title comes
-                // from the STREAM URL itself — NEVER the profile /
-                // list name, so a list can never collapse into a
-                // phantom item named after the list. (The parser
-                // only sets mediaPlaylist when no channel-like
-                // #EXTINF was seen, so a real list never takes
-                // this branch.)
-                listOf(
-                    M3uParser.M3uEntry(
-                        title = titleFromUrl(sourceRef),
-                        url = sourceRef, logo = null, group = null,
-                        tvgId = null, kind = ContentKind.CHANNEL
-                    )
-                )
+        // Content decides the type (v1.0.3): `#EXTM3U` first → list;
+        // HLS `#EXT-X-…` markers without channel `#EXTINF` → one
+        // media-playlist stream; a raw stream ([forceSingleStream])
+        // → one channel. Anything else that parses to zero entries
+        // is a clear error, never a phantom.
+        val parsed: M3uParser.ParseResult?
+        val entries: List<M3uParser.M3uEntry>
+        if (forceSingleStream) {
+            parsed = null
+            entries = listOf(singleChannelEntry(sourceRef))
+        } else {
+            parsed = M3uParser.parse(reader) { scanned ->
+                onProgress(ImportProgress.Discovering(scanned))
             }
-            parsed.entries.isEmpty() -> {
+            entries = when {
+                parsed.mediaPlaylist -> listOf(singleChannelEntry(sourceRef))
+                parsed.entries.isEmpty() -> {
                 // A real failure: show a clear error and STOP here.
                 // Nothing is stored, no profile is left with zero
                 // items, and the UI never opens an empty Live TV.
@@ -368,6 +496,8 @@ object SourceImporter {
             }
             else -> parsed.entries
         }
+        // Raw-stream path: nothing was parsed, zero malformed lines.
+        val malformed = parsed?.malformedLines ?: 0
         val cls = M3uParser.classify(entries)
         // Series are counted as SERIES (grouped by title), not as
         // episode entries — the loaded count is the series rows.
@@ -389,7 +519,7 @@ object SourceImporter {
             channels = cls.channels.size, films = cls.films.size,
             series = discoveredSeries, packages = discoveredPackages
         )
-        onProgress(ImportProgress.Discovered(discovered, parsed.malformedLines))
+        onProgress(ImportProgress.Discovered(discovered, malformed))
 
         // Phases 2 + 3 — load + verify in ONE transaction. Any
         // mismatch throws inside the transaction and rolls back.
@@ -402,9 +532,22 @@ object SourceImporter {
             onProgress(ImportProgress.Failed(safeImportMessage(e)))
             return null
         }
-        onProgress(ImportProgress.Done(discovered, loaded, parsed.malformedLines, true))
-        return ImportResult(profileId, discovered, loaded, parsed.malformedLines)
+        onProgress(ImportProgress.Done(discovered, loaded, malformed, true))
+        return ImportResult(profileId, discovered, loaded, malformed)
     }
+
+    /**
+     * The single channel built from a stream URL (media playlist or
+     * raw stream). Its title comes from the STREAM URL itself —
+     * NEVER the profile / list name, so a list can never collapse
+     * into a phantom item named after the list.
+     */
+    private fun singleChannelEntry(sourceRef: String): M3uParser.M3uEntry =
+        M3uParser.M3uEntry(
+            title = titleFromUrl(sourceRef),
+            url = sourceRef, logo = null, group = null,
+            tvgId = null, kind = ContentKind.CHANNEL
+        )
 
     private fun titleFromUrl(url: String): String {
         val name = url.substringAfterLast('/')

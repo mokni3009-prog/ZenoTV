@@ -96,11 +96,13 @@ object Prefs {
         }
 
     // --- Network ---
-    /** Selected DNS provider (plan 12-ج): "cloudflare" (default)
-     *  or "google". Read at every lookup, so a switch in Settings
-     *  applies to the next request without a restart. */
+    /** Selected DNS provider (plan 12-ج): "google" (default — coach's
+     *  order 2026-11-30) or "cloudflare". Read at every lookup, so a
+     *  switch in Settings applies to the next request without a
+     *  restart. A user who stored "cloudflare" explicitly keeps it —
+     *  only the default changed. */
     var dnsProvider: String
-        get() = str("dns_provider", "cloudflare")
+        get() = str("dns_provider", "google")
         set(v) = setStr("dns_provider", v)
 
     /** First-launch storage onboarding shown (rule 12-د). */

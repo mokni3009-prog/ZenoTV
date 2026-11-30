@@ -51,7 +51,7 @@ class SettingsActivity : FullScreenActivity() {
         engineButtons[UiPrefs.ENGINE_VLC]?.setOnClickListener { setEngine(UiPrefs.ENGINE_VLC) }
         engineButtons[UiPrefs.ENGINE_MPV]?.setOnClickListener { setEngine(UiPrefs.ENGINE_MPV) }
 
-        // DNS: Cloudflare (default) / Google — never the network DNS.
+        // DNS: Google (default) / Cloudflare — never the network DNS.
         val dnsButtons = mapOf(
             "cloudflare" to findViewById<Button>(R.id.btnDnsCloudflare),
             "google" to findViewById<Button>(R.id.btnDnsGoogle)
