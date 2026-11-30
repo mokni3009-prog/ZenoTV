@@ -6,10 +6,13 @@ plugins {
 android {
     namespace = "com.zenotv.app"
     // compileSdk 36 (latest platform in the SDK repository — there is
-    // no android-37 platform yet): core-ktx 1.19.1, OkHttp 5.5.1 and
-    // mediarouter (via Cast 23) declare minCompileSdk 37, so those
-    // three stay pinned to their newest SDK-36-compatible stable
-    // versions (see below); libVLC 3.7.8 needs minCompileSdk 36.
+    // no android-37 platform yet): core-ktx 1.19.x declares
+    // minCompileSdk 37 in its AAR metadata (verified 2026-11-30 from
+    // the 1.19.1 AAR), so core-ktx stays pinned to 1.18.0, the newest
+    // stable that builds against compileSdk 36. OkHttp and Cast are
+    // NOT pinned for that reason: OkHttp 5.5.1 is JAR-only (no AAR,
+    // no minCompileSdk — verified 2026-11-30) and Cast 22.0.0 pulls
+    // mediarouter 1.6.0 (stable, minCompileSdk 34).
     // targetSdk is 36 (latest runtime behavior, per plan §33)
     // and minSdk stays 23.
     compileSdk = 36
@@ -140,27 +143,30 @@ dependencies {
     ksp("androidx.room:room-compiler:2.8.5")
 
     // OkHttp — M3U/EPG/subtitle downloads, in-app updater, error reports.
-    // Pinned at 5.4.0: 5.5.x declares minCompileSdk 37 in its AAR
-    // metadata and there is no android-37 platform in the SDK
-    // repository yet (verified 2026-11-30) — 5.4.0 is the newest
-    // stable OkHttp that builds against compileSdk 36.
-    implementation("com.squareup.okhttp3:okhttp:5.4.0")
+    // 5.5.1 (2026-10-22, latest stable): JAR-only on Maven Central —
+    // no AAR, so no minCompileSdk constraint (the v1.0.1 claim that
+    // 5.5.x declares minCompileSdk 37 was wrong). POM needs
+    // kotlin-stdlib 2.1.21 (same as 5.4.0) + Okio 3.18.1. 5.5.0 adds
+    // opt-in ECH (needs API 37 only when opted in — we don't) and an
+    // opt-in new DNS API; our DnsOverHttps usage is unchanged.
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
     // DNS-over-HTTPS (plan 12-ج): the selected DNS provider.
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.4.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.5.1")
 
     // Media3 OkHttp data source (plan 12-ج + 12-ب): ExoPlayer's HTTP
     // through OkHttp, so it uses the selected DNS + the VLC User-Agent.
     implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
 
     // Chromecast — Cast SDK (sender): cast video to TV, phone stays remote.
-    // Pinned at 21.4.0: Cast 22.x/23.x pull a beta mediarouter
-    // (1.8.0-beta01 / 1.9.0-beta01) and that mediarouter declares
-    // minCompileSdk 37 in its AAR metadata (verified 2026-11-30
-    // from the 23.0.0 POM + the 1.9.0-beta01 AAR); there is no
-    // android-37 platform in the SDK repository yet. 21.4.0 is the
-    // newest Cast version that builds against compileSdk 36.
-    implementation("com.google.android.gms:play-services-cast-framework:21.4.0")
+    // 22.0.0 (latest stable whose whole closure is stable + SDK-36
+    // compatible, verified 2026-11-30): pulls mediarouter 1.6.0
+    // (stable, AAR minCompileSdk 34) and play-services-base 18.5.0;
+    // the Cast 22.0.0 AAR itself declares no minCompileSdk. Skipped:
+    // 21.5.0 (mediarouter 1.6.0-beta01), 22.1.0–22.3.1 (mediarouter
+    // 1.8.0-beta01), 23.0.0 (mediarouter 1.9.0-beta01, AAR
+    // minCompileSdk 37) — beta transitive deps and/or SDK 37.
+    implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
 
     // SMB — LAN browsing (jcifs-ng): NAS / Windows shares / FTP roots.
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
