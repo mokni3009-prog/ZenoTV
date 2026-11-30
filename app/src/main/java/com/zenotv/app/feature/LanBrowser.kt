@@ -52,7 +52,9 @@ object LanBrowser {
                 )
             val url = "smb://$host/$share/$path"
             val dir = SmbFile(url, ctx)
-            dir.listFiles()?.map {
+            // v1.0.5 (R-04): cap the listing — a share can hold
+            // thousands of files; the UI never shows more.
+            dir.listFiles()?.take(500)?.map {
                 LanEntry(it.name, it.url.toString(), it.isDirectory)
             } ?: emptyList()
         } catch (_: Exception) {
@@ -67,7 +69,8 @@ object LanBrowser {
             conn.connectTimeout = 10_000
             conn.readTimeout = 15_000
             val text = conn.getInputStream().bufferedReader().readText()
-            text.lines().filter { it.isNotBlank() }.map { line ->
+            // v1.0.5 (R-04): cap the listing at 500 entries.
+            text.lines().filter { it.isNotBlank() }.take(500).map { line ->
                 val name = line.substringAfterLast(' ').trim()
                 LanEntry(name, url.trimEnd('/') + "/" + name, line.startsWith("d"))
             }
@@ -93,7 +96,7 @@ object LanBrowser {
                 if (!resp.isSuccessful) return@withContext emptyList()
                 val body = resp.body?.string().orEmpty()
                 val hrefs = Regex("<d:href>([^<]+)</d:href>").findAll(body)
-                    .map { it.groupValues[1] }.toList()
+                    .map { it.groupValues[1] }.take(500).toList()
                 hrefs.drop(1).map { href ->
                     val name = java.net.URLDecoder.decode(
                         href.trimEnd('/').substringAfterLast('/'), "UTF-8"
@@ -129,7 +132,8 @@ object LanBrowser {
                 )
                 val buf = ByteArray(2048)
                 val deadline = System.currentTimeMillis() + timeoutMs
-                while (System.currentTimeMillis() < deadline) {
+                // v1.0.5 (R-04): cap discoveries at 200 devices.
+                while (System.currentTimeMillis() < deadline && found.size < 200) {
                     try {
                         val packet = java.net.DatagramPacket(buf, buf.size)
                         socket.receive(packet)

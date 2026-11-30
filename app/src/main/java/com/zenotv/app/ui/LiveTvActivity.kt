@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Log
 import android.view.KeyEvent
 import android.view.Gravity
 import android.view.SurfaceView
@@ -23,11 +24,11 @@ import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
 import com.zenotv.app.data.LibraryItemEntity
+import com.zenotv.app.data.PackageKind
 import com.zenotv.app.data.PlaylistSourceEntity
 import com.zenotv.app.player.EngineRouter
 import com.zenotv.app.player.EngineState
 import com.zenotv.app.player.PlayerController
-import com.zenotv.app.player.PlaySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,6 +42,17 @@ import kotlinx.coroutines.withContext
  * Page↑/↓ = zapping. 0-9 = channel number (OSD, 2 s). C = search.
  * F / R / V = favourite. I = info sheet. G = no effect.
  * First focus: first package. Root screen: double-Back exit.
+ *
+ * v1.0.5 — paged reads: packages come from PackageEntity
+ * ([ContentStore.uiPackages]), channels from a [PagedWindow] of
+ * 200-row pages (never the whole library); counts from COUNT;
+ * zapping / digit-zap walk indexed pages. The full channel list is
+ * never built here — the full player rebuilds it itself
+ * (PlayerActivity). «Toutes» (first row) pages over all enabled
+ * profiles. When the database holds no content at all, the screen
+ * shows an explicit empty state («Aucun profil actif» /
+ * «Aucun contenu disponible.», tap = add a list) instead of
+ * silent empty columns (v1.0.4 follow-up).
  */
 class LiveTvActivity : FullScreenActivity() {
 
@@ -63,19 +75,48 @@ class LiveTvActivity : FullScreenActivity() {
     private enum class PreviewState { IDLE, LOADING, NO_STREAM, ERROR }
     private var previewState = PreviewState.IDLE
 
-    private var allChannels: List<LibraryItemEntity> = emptyList()
-    /** Numbered visible channels (plan §36) handed to the controller
-     *  so the full player can zap / CH PREV / digit-zap from them. */
-    private var channelSources: List<PlaySource> = emptyList()
+    /** Packages of the channel kind («Toutes» first). */
+    private var uiPackages: List<ContentStore.UiPackage> = emptyList()
     private var packages: List<String> = emptyList()
+    /** Package names without «Toutes» — manage dialogs must never
+     *  offer to hide / reorder / lock the pseudo-package. */
+    private var realPackageNames: List<String> = emptyList()
     private var filteredPackages: List<String> = emptyList()
-    private var packageChannels: List<LibraryItemEntity> = emptyList()
-    private var filteredChannels: List<LibraryItemEntity> = emptyList()
+    /** Sliding window over the selected package (null until loaded). */
+    private var channelWindow: PagedWindow<LibraryItemEntity>? = null
+    private val loadingChannelPages = mutableSetOf<Int>()
+    /** Search mode: the list shows capped search results instead
+     *  of the window (see [filterChannels]). */
+    private var searchMode = false
+    private var searchResults: List<LibraryItemEntity> = emptyList()
     private var selectedPackage: String? = null
+    private var selectedUiPackage: ContentStore.UiPackage? = null
     private var selectedChannel: LibraryItemEntity? = null
+    /** Absolute position of the selection in the window (kept
+     *  across reloads; zapping moves from here). */
+    private var selectedPosition: Int = 0
     private var sourcesById: Map<String, PlaylistSourceEntity> = emptyMap()
     private var gridMode = false
     private var openingPlayer = false
+    /** Global empty state: 0 = content exists, 1 = profiles exist
+     *  but none enabled, 2 = enabled profiles but zero rows. */
+    private var globallyEmpty: Boolean = false
+    private var globalEmptyKind: Int = 0
+    /** Recency guard for package loads: onResume + onNewIntent +
+     *  a tap can start three loads at once — only the newest may
+     *  render, older ones abort after each IO await (a stale load
+     *  used to overwrite the fresh window with an old selection). */
+    private var packageLoadSeq = 0
+    /** Last window build / page-0 load failed: [submitChannels]
+     *  keeps the error text instead of the empty text until a
+     *  later build succeeds. */
+    private var loadError = false
+
+    /** Log only the exception TYPE (never the message — it can
+     *  embed SQL or a URL). */
+    private fun logLoadFailure(t: Throwable) {
+        Log.e("LiveTv", "read failed: ${t.javaClass.simpleName}")
+    }
 
     private var osdDigits = ""
     private val osdHandler = Handler(Looper.getMainLooper())
@@ -88,7 +129,7 @@ class LiveTvActivity : FullScreenActivity() {
     )
     private val channelAdapter = ChannelRowAdapter(
         emptyList(), null,
-        onClick = { item -> onChannelClick(item) },
+        onClick = { item, position -> onChannelClick(item, position) },
         onStar = { item -> toggleFavorite(item) },
         onLongPress = { item -> openChannelManage(item) }
     )
@@ -110,6 +151,15 @@ class LiveTvActivity : FullScreenActivity() {
         packagesList.adapter = packageAdapter
         channelsList.layoutManager = LinearLayoutManager(this)
         channelsList.adapter = channelAdapter
+        // Prefetch the next page when scrolling near the end of
+        // the loaded window (bind-triggered loads cover the rest).
+        channelsList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                val lm = recyclerView.layoutManager as? LinearLayoutManager ?: return
+                val last = lm.findLastVisibleItemPosition()
+                if (last >= 0) ensureChannelPage(last / ContentStore.PAGE_SIZE + 1)
+            }
+        })
 
         // Prototype search boxes carry a 🔍 icon.
         val searchHint = "🔍 " + getString(R.string.ui_search_hint)
@@ -122,6 +172,14 @@ class LiveTvActivity : FullScreenActivity() {
         findViewById<EditText>(R.id.searchChannels).addTextChangedListener(simpleWatcher {
             filterChannels(it)
         })
+        // Empty state is tappable: it opens the add-list screen.
+        val goAddList = {
+            if (globallyEmpty) {
+                startActivity(Intent(this, AddListActivity::class.java))
+            }
+        }
+        findViewById<TextView>(R.id.packagesEmpty).setOnClickListener { goAddList() }
+        findViewById<TextView>(R.id.channelsEmpty).setOnClickListener { goAddList() }
         // Preview status text (created in code — the layout file
         // belongs to the UI team). It sits exactly over the 16:9
         // surface and is the ONLY non-video content ever shown in
@@ -223,33 +281,104 @@ class LiveTvActivity : FullScreenActivity() {
 
     private fun load() {
         lifecycleScope.launch {
-            sourcesById = withContext(Dispatchers.IO) {
-                ContentStore.enabledSources(this@LiveTvActivity).associateBy { it.id }
+            try {
+                loadNow()
+            } catch (t: Throwable) {
+                // A read failure must never kill the screen or leave
+                // it silently empty: say so, and let the next resume
+                // retry (load() runs on every onResume).
+                logLoadFailure(t)
+                showLoadError()
             }
-            allChannels = withContext(Dispatchers.IO) {
-                ContentStore.channels(this@LiveTvActivity)
-            }
-            channelSources = withContext(Dispatchers.IO) {
-                ContentStore.channelPlaySources(this@LiveTvActivity)
-            }
-            if (allChannels.isEmpty()) {
-                // No content at all: back to Add list (or empty state).
-                if (!ContentStore.hasAnySource(this@LiveTvActivity)) {
-                    startActivity(Intent(this@LiveTvActivity, AddListActivity::class.java))
-                    finish()
-                    return@launch
-                }
-            }
-            packages = ContentStore.packagesFor(this@LiveTvActivity, allChannels)
-            filteredPackages = packages
-            if (selectedPackage !in packages) selectedPackage = packages.firstOrNull()
+        }
+    }
+
+    private suspend fun loadNow() {
+    sourcesById = withContext(Dispatchers.IO) {
+        ContentStore.enabledSources(this@LiveTvActivity).associateBy { it.id }
+    }
+        if (!ContentStore.hasAnySource(this@LiveTvActivity)) {
+            // No list at all: back to Add list.
+            startActivity(Intent(this@LiveTvActivity, AddListActivity::class.java))
+            finish()
+            return
+        }
+        val pkgs = withContext(Dispatchers.IO) {
+            ContentStore.uiPackages(this@LiveTvActivity, PackageKind.CHANNEL)
+        }
+        uiPackages = pkgs
+        packages = pkgs.map { it.name }
+        realPackageNames = pkgs.filter { !it.isAll }.map { it.name }
+        filteredPackages = packages
+        val totalAll = withContext(Dispatchers.IO) {
+            ContentStore.countAll(this@LiveTvActivity, PackageKind.CHANNEL)
+        }
+        globallyEmpty = totalAll == 0
+        globalEmptyKind = when {
+            sourcesById.isEmpty() -> 1
+            totalAll == 0 -> 2
+            else -> 0
+        }
+        if (selectedPackage !in packages) selectedPackage = packages.firstOrNull()
+        if (globallyEmpty) {
+            // Lists exist on paper but hold zero rows (an import
+            // that died, a disabled profile): say so clearly,
+            // never show silent empty columns.
+            filteredPackages = emptyList()
             submitPackages()
-            selectedPackage?.let { loadPackageChannels(it, keepSelection = true) }
-                ?: run {
-                    packageChannels = emptyList()
-                    filteredChannels = emptyList()
-                    submitChannels()
-                }
+            showGlobalEmpty()
+            return
+        }
+        submitPackages()
+        selectedPackage?.let { loadPackageChannelsNow(it, keepSelection = true) }
+            ?: run {
+                channelWindow = null
+                submitChannels()
+            }
+    }
+
+    /** Explicit empty state for a database with no content. */
+    private fun showGlobalEmpty() {
+        channelWindow = null
+        searchMode = false
+        searchResults = emptyList()
+        loadError = false
+        channelAdapter.submit(emptyList(), null, emptySet())
+        selectedChannel = null
+        previewName.text = ""
+        setPreviewState(PreviewState.IDLE)
+        findViewById<TextView>(R.id.packagesEmpty).apply {
+            visibility = View.VISIBLE
+            text = getString(
+                if (globalEmptyKind == 1) R.string.ui_no_active_profile
+                else R.string.ui_no_package_found
+            )
+        }
+        findViewById<TextView>(R.id.channelsEmpty).apply {
+            visibility = View.VISIBLE
+            text = getString(
+                if (globalEmptyKind == 1) R.string.ui_no_active_profile_desc
+                else R.string.ui_no_content
+            )
+        }
+    }
+
+    /** Read failure (DB error, not empty data): explicit message
+     *  in the channels column instead of a crash or a silent
+     *  empty screen. Re-selecting the package or returning to
+     *  this screen retries (load() runs on every onResume). */
+    private fun showLoadError() {
+        channelWindow = null
+        searchMode = false
+        searchResults = emptyList()
+        loadError = true
+        channelAdapter.submit(emptyList(), null, emptySet())
+        selectedChannel = null
+        previewName.text = ""
+        setPreviewState(PreviewState.IDLE)
+        findViewById<TextView>(R.id.channelsEmpty).apply {
+            visibility = View.VISIBLE
+            text = getString(R.string.ui_error_incomplete)
         }
     }
 
@@ -264,13 +393,79 @@ class LiveTvActivity : FullScreenActivity() {
     }
 
     private fun submitChannels() {
-        channelAdapter.submit(
-            filteredChannels,
-            selectedChannel?.id,
-            ManageStore.hiddenChannels(this)
-        )
-        findViewById<TextView>(R.id.channelsEmpty).visibility =
-            if (filteredChannels.isEmpty()) View.VISIBLE else View.GONE
+        if (searchMode) {
+            channelAdapter.submit(
+                searchResults,
+                selectedChannel?.id,
+                ManageStore.hiddenChannels(this)
+            )
+        } else {
+            val w = channelWindow
+            if (w != null) {
+                channelAdapter.submitPaged(
+                    w, selectedChannel?.id,
+                    ManageStore.hiddenChannels(this), ::ensureChannelPage
+                )
+            } else {
+                channelAdapter.submit(emptyList(), null, emptySet())
+            }
+        }
+        val emptyView = findViewById<TextView>(R.id.channelsEmpty)
+        when {
+            searchMode -> {
+                if (searchResults.isEmpty()) {
+                    emptyView.text = getString(R.string.search_no_result)
+                    emptyView.visibility = View.VISIBLE
+                } else {
+                    emptyView.visibility = View.GONE
+                }
+            }
+            // A failed read keeps its error text until a later
+            // build succeeds (see loadError).
+            loadError -> emptyView.visibility = View.VISIBLE
+            globallyEmpty -> emptyView.visibility = View.VISIBLE
+            else -> {
+                val total = channelWindow?.totalCount ?: 0
+                if (total == 0) {
+                    emptyView.text = getString(R.string.ui_no_channel_in_category)
+                    emptyView.visibility = View.VISIBLE
+                } else {
+                    emptyView.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    /** Load one window page (deduped); rebind its rows when done.
+     *  Called from the adapter (placeholder bind) and from the
+     *  scroll listener (prefetch). */
+    private fun ensureChannelPage(page: Int) {
+        val w = channelWindow ?: return
+        if (searchMode) return
+        if (page < 0 || page * ContentStore.PAGE_SIZE >= w.totalCount) return
+        if (w.isPageLoaded(page)) return
+        if (!loadingChannelPages.add(page)) return
+        lifecycleScope.launch {
+            try {
+                val before = w.totalCount
+                val rows = withContext(Dispatchers.IO) { w.loadPage(page) }
+                if (w.totalCount != before) {
+                    channelAdapter.notifyDataSetChanged()
+                } else if (rows.isNotEmpty()) {
+                    channelAdapter.notifyItemRangeChanged(
+                        page * ContentStore.PAGE_SIZE, rows.size
+                    )
+                }
+            } catch (t: Throwable) {
+                // A failed page must not kill the screen: the
+                // placeholder stays and retries on the next bind /
+                // scroll. Page 0 failing means nothing can show.
+                logLoadFailure(t)
+                if (page == 0) showLoadError()
+            } finally {
+                loadingChannelPages.remove(page)
+            }
+        }
     }
 
     private fun filterPackages(query: String) {
@@ -279,10 +474,37 @@ class LiveTvActivity : FullScreenActivity() {
         submitPackages()
     }
 
+    /** Channel search: global, capped at 200 rows
+     *  ([ContentStore.searchChannels]). The preview selection is
+     *  untouched — filtering never restarts playback (v1.0.4). */
     private fun filterChannels(query: String) {
-        filteredChannels = if (query.isBlank()) packageChannels
-        else packageChannels.filter { it.title.contains(query, ignoreCase = true) }
-        submitChannels()
+        if (query.isBlank()) {
+            searchMode = false
+            searchResults = emptyList()
+            submitChannels()
+            return
+        }
+        searchMode = true
+        lifecycleScope.launch {
+            try {
+                val results = withContext(Dispatchers.IO) {
+                    ContentStore.searchChannels(this@LiveTvActivity, query)
+                }
+                // Stale keystroke: a newer query already replaced this one.
+                if (findViewById<EditText>(R.id.searchChannels).text.toString() != query) {
+                    return@launch
+                }
+                searchResults = results
+                submitChannels()
+            } catch (t: Throwable) {
+                // A failed search falls back to the package window
+                // instead of stranding the list in search mode.
+                logLoadFailure(t)
+                searchMode = false
+                searchResults = emptyList()
+                submitChannels()
+            }
+        }
     }
 
     private fun selectPackage(name: String) {
@@ -298,27 +520,78 @@ class LiveTvActivity : FullScreenActivity() {
     private fun doSelectPackage(name: String) {
         selectedPackage = name
         submitPackages()
-        loadPackageChannels(name, keepSelection = false)
+        lifecycleScope.launch { loadPackageChannelsNow(name, keepSelection = false) }
     }
 
-    private fun loadPackageChannels(packageName: String, keepSelection: Boolean) {
-        val items = ContentStore.itemsInPackage(this, allChannels, packageName)
-        packageChannels = ContentStore.visibleFirstChannels(this, items)
-        // Apply the user's channel order for this package.
-        val order = ManageStore.channelOrder(this, packageName)
-        if (order.isNotEmpty()) {
-            val byId = packageChannels.associateBy { it.id }
-            val ordered = order.mapNotNull { byId[it] }
-            val rest = packageChannels.filter { it.id !in order }
-            packageChannels = ordered + rest
+    /** Build the window for one package and select its first row
+     *  (or keep the previous selection by position). Suspends —
+     *  callers run it in a coroutine. Only the newest call may
+     *  render ([packageLoadSeq]); older ones abort silently after
+     *  each IO await. A build failure shows the load-error state
+     *  instead of crashing or leaving a silent empty list. */
+    private suspend fun loadPackageChannelsNow(packageName: String, keepSelection: Boolean) {
+        val seq = ++packageLoadSeq
+        searchMode = false
+        searchResults = emptyList()
+        selectedPackage = packageName
+        selectedUiPackage = uiPackages.firstOrNull { it.name == packageName }
+        val pkg = selectedUiPackage
+        if (pkg == null) {
+            channelWindow = null
+            submitChannels()
+            selectedChannel = null
+            previewName.text = ""
+            setPreviewState(PreviewState.IDLE)
+            return
         }
-        filteredChannels = packageChannels
+        loadingChannelPages.clear()
+        val w = try {
+            withContext(Dispatchers.IO) {
+                ContentStore.itemWindow(this@LiveTvActivity, pkg, applyUserOrder = true)
+            }
+        } catch (t: Throwable) {
+            if (seq == packageLoadSeq) {
+                logLoadFailure(t)
+                showLoadError()
+            }
+            return
+        }
+        if (seq != packageLoadSeq) return
+        channelWindow = w
+        if (w.totalCount > 0) {
+            try {
+                withContext(Dispatchers.IO) { w.loadPage(0) }
+            } catch (t: Throwable) {
+                if (seq == packageLoadSeq) {
+                    logLoadFailure(t)
+                    showLoadError()
+                }
+                return
+            }
+            if (seq != packageLoadSeq) return
+        }
+        loadError = false
         submitChannels()
-        val keep = if (keepSelection) {
-            packageChannels.firstOrNull { it.id == selectedChannel?.id }
-        } else null
-        val target = keep ?: packageChannels.firstOrNull()
-        if (target != null) selectChannel(target)
+        val target: LibraryItemEntity?
+        val targetPos: Int
+        if (keepSelection && selectedChannel != null && w.totalCount > 0) {
+            val pos = selectedPosition.coerceIn(0, w.totalCount - 1)
+            val atPos = withContext(Dispatchers.IO) { w.itemAt(pos) }
+            if (atPos != null && atPos.id == selectedChannel?.id) {
+                target = atPos
+                targetPos = pos
+            } else {
+                target = withContext(Dispatchers.IO) { w.itemAt(0) }
+                targetPos = 0
+            }
+        } else {
+            target = if (w.totalCount > 0) {
+                withContext(Dispatchers.IO) { w.itemAt(0) }
+            } else null
+            targetPos = 0
+        }
+        if (seq != packageLoadSeq) return
+        if (target != null) selectChannel(target, targetPos)
         else {
             selectedChannel = null
             previewName.text = ""
@@ -326,7 +599,7 @@ class LiveTvActivity : FullScreenActivity() {
         }
     }
 
-    private fun onChannelClick(item: LibraryItemEntity) {
+    private fun onChannelClick(item: LibraryItemEntity, position: Int) {
         if (item.id == selectedChannel?.id) {
             // Second click on the same channel: full player, no time limit.
             // Never open the player for a channel with no stream
@@ -339,18 +612,19 @@ class LiveTvActivity : FullScreenActivity() {
             openingPlayer = true
             ContentStore.openPlayer(this, item, isLive = true)
         } else {
-            selectChannel(item)
+            selectChannel(item, position)
         }
     }
 
-    private fun selectChannel(item: LibraryItemEntity) {
+    private fun selectChannel(item: LibraryItemEntity, position: Int = -1) {
         if (item.id != selectedChannel?.id) {
             UiSession.previousChannelId = selectedChannel?.id ?: UiSession.previousChannelId
             UiSession.currentChannelId = item.id
             UiSession.currentChannelTitle = item.title
         }
         selectedChannel = item
-        submitChannels()
+        if (position >= 0) selectedPosition = position
+        channelAdapter.updateSelection(item.id)
         previewName.text = item.title
         previewName.isSelected = true
         // The preview column NEVER shows the hue-art + initials
@@ -358,21 +632,25 @@ class LiveTvActivity : FullScreenActivity() {
         // text state. The art views stay GONE unconditionally.
         previewArt.visibility = View.GONE
         previewArtIni.visibility = View.GONE
-        // Hand the controller the numbered channel list (plan §36):
-        // the full player zaps / CH PREV / digits from this list.
-        // This runs even for an unplayable channel: the list describes
-        // browsing, not playback.
-        if (channelSources.isNotEmpty()) {
+        // Hand the controller the LOADED window only, numbered by
+        // absolute package position (plan §36). The full player
+        // rebuilds the full list itself (PlayerActivity), so the
+        // window here only seeds preview zapping / CH PREV.
+        val entries = channelWindow?.cachedEntries() ?: emptyList()
+        if (entries.isNotEmpty()) {
+            val sources = entries.map { (pos, ch) ->
+                ContentStore.playSourceOf(ch, isLive = true, channelNumber = pos + 1)
+            }
             ZenoTvApp.controller.setChannelList(
-                channelSources,
-                channelSources.firstOrNull { it.id == item.id }
+                sources,
+                sources.firstOrNull { it.id == item.id }
             )
             // Seed CH PREV: the preview plays through play(), not
             // zapTo(), so the controller history starts empty —
             // the session's previous channel fills it.
             ZenoTvApp.controller.setPreviousChannel(
                 UiSession.previousChannelId?.let { id ->
-                    channelSources.firstOrNull { it.id == id }
+                    sources.firstOrNull { it.id == id }
                 }
             )
         }
@@ -440,34 +718,92 @@ class LiveTvActivity : FullScreenActivity() {
     }
 
     private fun openPackageManage(name: String) {
-        ManageDialog(
-            this,
-            ManageDialog.Mode.Package(
-                name, packages,
-                allChannels.count { it.category == name }
-            )
-        ) { load() }.show()
+        lifecycleScope.launch {
+            val pkg = uiPackages.firstOrNull { it.name == name }
+            val count = if (pkg != null) withContext(Dispatchers.IO) {
+                ContentStore.countPackageItems(this@LiveTvActivity, pkg)
+            } else 0
+            ManageDialog(
+                this@LiveTvActivity,
+                ManageDialog.Mode.Package(
+                    name, realPackageNames, count
+                )
+            ) { load() }.show()
+        }
     }
 
     private fun openChannelManage(item: LibraryItemEntity) {
         ManageDialog(
             this,
             ManageDialog.Mode.Channel(
-                item, selectedPackage ?: "", packageChannels, packages
+                item, selectedPackage ?: "",
+                // §41 dialogs operate on the LOADED window (≤600
+                // rows) — a giant package's manage panels cannot
+                // list rows that were never loaded (see report).
+                channelWindow?.snapshot() ?: emptyList(),
+                realPackageNames
             )
         ) { load() }.show()
     }
 
+    /** Zapping inside the current package (v1.0.4 semantics):
+     *  next / previous VISIBLE channel, clamped at the ends (no
+     *  wrap — the controller wraps, the list does not). Pages load
+     *  on demand; hidden rows are skipped. */
     private fun zap(direction: Int) {
         val now = System.currentTimeMillis()
         if (now - UiSession.lastZapMs < 300) return
         UiSession.lastZapMs = now
-        val visible = packageChannels.filter { it.id !in ManageStore.hiddenChannels(this) }
-        if (visible.isEmpty()) return
-        val idx = visible.indexOfFirst { it.id == selectedChannel?.id }
-        val next = (idx + direction).coerceIn(0, visible.size - 1)
-        if (next == idx) return
-        selectChannel(visible[next])
+        val w = channelWindow ?: return
+        if (w.totalCount == 0) return
+        lifecycleScope.launch {
+            val hidden = ManageStore.hiddenChannels(this@LiveTvActivity)
+            var pos = selectedPosition + direction
+            // Safety cap: a huge run of hidden rows stops the zap
+            // instead of scanning the whole package.
+            var hops = 0
+            while (pos in 0 until w.totalCount && hops <= 500) {
+                val item = try {
+                    withContext(Dispatchers.IO) { w.itemAt(pos) }
+                } catch (t: Throwable) {
+                    logLoadFailure(t)
+                    return@launch
+                }
+                if (item == null) return@launch
+                if (item.id !in hidden) {
+                    selectChannel(item, pos)
+                    return@launch
+                }
+                pos += direction
+                hops++
+            }
+        }
+    }
+
+    /** Absolute position of a channel id in the current window, or
+     *  -1. Scans cached pages, then loads further pages (max 50) —
+     *  a digit-zap target deep in a giant package may stay unfound,
+     *  in which case the selection keeps its last position. */
+    private suspend fun findChannelPosition(id: String): Int {
+        val w = channelWindow ?: return -1
+        val cached = w.cachedPositionOf(id) { it.id }
+        if (cached >= 0) return cached
+        val maxPage = minOf(
+            50, (w.totalCount + ContentStore.PAGE_SIZE - 1) / ContentStore.PAGE_SIZE
+        )
+        for (page in 0 until maxPage) {
+            if (w.isPageLoaded(page)) continue
+            val rows = try {
+                withContext(Dispatchers.IO) { w.loadPage(page) }
+            } catch (t: Throwable) {
+                logLoadFailure(t)
+                return w.cachedPositionOf(id) { it.id }
+            }
+            val idx = rows.indexOfFirst { it.id == id }
+            if (idx >= 0) return page * ContentStore.PAGE_SIZE + idx
+            if (rows.size < ContentStore.PAGE_SIZE) break
+        }
+        return w.cachedPositionOf(id) { it.id }
     }
 
     // --- channel-number OSD (0-9, confirm after 2 s or Enter) ---
@@ -486,7 +822,18 @@ class LiveTvActivity : FullScreenActivity() {
         channelOsd.visibility = View.GONE
         if (number == null) return
         lifecycleScope.launch {
-            val target = ContentStore.channelByNumber(this@LiveTvActivity, number)
+            val target = try {
+                withContext(Dispatchers.IO) {
+                    ContentStore.channelByNumber(this@LiveTvActivity, number)
+                }
+            } catch (t: Throwable) {
+                logLoadFailure(t)
+                Toast.makeText(
+                    this@LiveTvActivity,
+                    R.string.ui_error_incomplete, Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
             if (target == null) {
                 Toast.makeText(
                     this@LiveTvActivity,
@@ -494,8 +841,17 @@ class LiveTvActivity : FullScreenActivity() {
                 ).show()
             } else {
                 val pkg = target.category ?: ""
-                if (pkg.isNotBlank() && pkg != selectedPackage) doSelectPackage(pkg)
-                selectChannel(target)
+                if (pkg.isNotBlank() && pkg != selectedPackage) {
+                    loadPackageChannelsNow(pkg, keepSelection = false)
+                    val pos = findChannelPosition(target.id)
+                    val item = if (pos >= 0) {
+                        channelWindow?.cachedAt(pos) ?: target
+                    } else target
+                    selectChannel(item, pos)
+                } else {
+                    val pos = channelWindow?.cachedPositionOf(target.id) { it.id } ?: -1
+                    selectChannel(target, pos)
+                }
             }
         }
     }

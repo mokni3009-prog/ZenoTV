@@ -91,6 +91,12 @@ object SourceImporter {
 
     private const val BATCH = 500
 
+    /** Streaming import batch: entries held in memory at once (v1.0.5). */
+    private const val LOAD_BATCH = 1000
+
+    /** Stale-sweep id page size (v1.0.5). */
+    private const val ID_PAGE = 1000
+
     /**
      * Non-standard HTTP status some Xtream-style provider servers
      * return on `get.php` M3U export even with a VALID playlist in
@@ -159,18 +165,6 @@ object SourceImporter {
             }
         } catch (_: Exception) {
             ""
-        }
-    }
-
-    /** True when the buffered stream holds zero bytes (mark/reset peek). */
-    private fun isEmptyBody(stream: java.io.BufferedInputStream): Boolean {
-        return try {
-            stream.mark(1)
-            val b = stream.read()
-            stream.reset()
-            b < 0
-        } catch (_: Exception) {
-            false
         }
     }
 
@@ -334,47 +328,90 @@ object SourceImporter {
     // Primary API — import into an existing profile
     // ------------------------------------------------------------------
 
-    /** m3u list from a URL (streamed — never held whole in memory).
+    /**
+     * Where a downloaded list is staged (v1.0.5): the HTTP body
+     * is streamed to this temp file (never held in memory), then
+     * the import reads the file twice — discovery, then load.
+     * The file is deleted when the import ends, success or not.
+     */
+    private data class DownloadedList(
+        val file: java.io.File,
+        val contentType: String?,
+        val forceSingleStream: Boolean,
+        val httpFailure: Pair<Int, String>?
+    )
+
+    /**
+     * Temp file for one download. `File.createTempFile` with no
+     * directory uses `java.io.tmpdir`, which on Android is the
+     * app's cache dir — no new permission, and the OS may clear
+     * it. Falls back to /data/local/tmp when that fails.
+     * The file name is random (never a URL or list name).
+     */
+    private fun createImportTempFile(): java.io.File {
+        return try {
+            java.io.File.createTempFile("zeno-tv-import-", ".m3u")
+        } catch (_: Exception) {
+            java.io.File.createTempFile(
+                "zeno-tv-import-", ".m3u", java.io.File("/data/local/tmp")
+            )
+        }
+    }
+
+    /** First ~400 chars of a downloaded file, for a 884 failure message (UI-only). */
+    private fun peekSnippetFromFile(file: java.io.File, contentType: String?): String {
+        return try {
+            playlistReader(java.io.FileInputStream(file), contentType).use { reader ->
+                peekSnippet(reader)
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * m3u list from a URL (streamed — never held whole in memory).
      *
-     * HTTP 884 (v1.0.3 — coach's direct order «خلي التطبيق يقبل
-     * http 884»): 884 is NOT a standard HTTP code (absent from the
-     * IANA registry); it is a custom code returned by some Xtream-style
-     * provider servers on `get.php?...&type=m3u_plus&output=m3u8`
-     * even when the body IS a valid playlist (documented: IPTV-Player
-     * CLAUDE.md — «one returns a bare HTTP 884 for it regardless of
-     * User-Agent while player_api.php answers normally»; VodMax /
-     * kensat report the same 884). The request DID reach the server,
-     * so the VLC User-Agent (rule 12-ب) and DNS-over-HTTPS (rule 12-ج)
-     * are exonerated and unchanged, and the protocol-correct route
-     * (player_api.php / Xtream API) stays forbidden — Xtream is
-     * permanently removed by the coach's standing order. So 884 is
-     * treated as SUCCESS here: the body is read and parsed as a list
-     * through the exact same [importReader] path as any 2xx answer.
-     * If the 884 body does not parse as a list, the failure message
-     * still shows the code and a short excerpt of the server's
-     * answer — «HTTP 884 — <excerpt>», or «HTTP 884 — réponse vide
-     * du serveur» for a bare 884 (coach's order 2026-11-30 11:25:
-     * he wants to see what the server said) — so the 884 code is
-     * ALWAYS visible in the message. Same privacy rule: UI-only,
-     * never sent to ErrorReporter.
+     * HTTP 884 (v1.0.3 — coach's direct order): 884 is NOT a
+     * standard HTTP code; it is a custom code returned by some
+     * Xtream-style provider servers on `get.php?...` even when
+     * the body IS a valid playlist. The request DID reach the
+     * server, so 884 is treated as SUCCESS here: the body is
+     * downloaded and parsed as a list through the exact same
+     * [importReader] path as any 2xx answer. If the 884 body
+     * does not parse as a list, the failure message still shows
+     * the code and a short excerpt of the server's answer —
+     * «HTTP 884 — <excerpt>», or «HTTP 884 — réponse vide du
+     * serveur» for a bare 884 (coach's order 2026-11-30 11:25:
+     * he wants to see what the server said) — so the 884 code
+     * is ALWAYS visible in the message. Same privacy rule:
+     * UI-only, never sent to ErrorReporter.
      *
-     * What a list link may be (v1.0.3 — coach's order: ALL m3u/m3u8
-     * links, every extension): a plain `.m3u` / `.m3u8` URL, an
-     * Xtream-style `get.php?...&output=m3u8` / `output=ts` URL, an
-     * extensionless URL, http or https, with redirects. The TYPE is
-     * NEVER decided from the URL extension — only the fetched
-     * CONTENT decides (see [importReader]): a body starting with
-     * `#EXTM3U` is a list; HLS `#EXT-X-…` markers without channel
-     * `#EXTINF` lines are a single media playlist; a raw stream
-     * body (MPEG-TS sync bytes or a video Content-Type, on
-     * EITHER the M3U or the M3U8 path — bytes that can only be a
-     * stream) is a single channel. A text body that is none of
-     * those is a clear error, never a phantom channel.
+     * What a list link may be (v1.0.3 — coach's order: ALL
+     * m3u/m3u8 links, every extension): a plain `.m3u` / `.m3u8`
+     * URL, an Xtream-style `get.php?...&output=m3u8` /
+     * `output=ts` URL, an extensionless URL, http or https, with
+     * redirects. The TYPE is NEVER decided from the URL
+     * extension — only the fetched CONTENT decides (see
+     * [importReader]): a body starting with `#EXTM3U` is a
+     * list; HLS `#EXT-X-…` markers without channel `#EXTINF`
+     * lines are a single media playlist; a raw stream body
+     * (MPEG-TS sync bytes or a video Content-Type) is a single
+     * channel. A text body that is none of those is a clear
+     * error, never a phantom channel.
      *
-     * Privacy (strict): the server-error snippet below is shown in
-     * the UI ONLY (via [ImportProgress.Failed] → errorText). It is
-     * NEVER sent to ErrorReporter — there is no ErrorReporter call
-     * anywhere on the import path, and none must ever be added here.
+     * Download (v1.0.5): the body is streamed to a temp file in
+     * the cache dir ([DownloadedList]) and the HTTP response is
+     * closed BEFORE the import starts — the import then reads
+     * the file twice (discovery, then load) without a second
+     * request. Exactly one request per import (v1.0.4): no
+     * retry, no re-fetch. The temp file is deleted afterwards.
+     *
+     * Privacy (strict): the server-error snippet below is shown
+     * in the UI ONLY (via [ImportProgress.Failed] → errorText).
+     * It is NEVER sent to ErrorReporter — there is no
+     * ErrorReporter call anywhere on the import path, and none
+     * must ever be added here.
      */
     suspend fun importM3uUrl(
         profileId: String, url: String, db: AppDatabase,
@@ -384,63 +421,121 @@ object SourceImporter {
             onProgress(ImportProgress.Failed("Adresse vide"))
             return@withContext null
         }
+        // Never import into the void (see [requireProfileForImport]).
+        if (!requireProfileForImport(db, profileId, onProgress)) {
+            return@withContext null
+        }
         val req = Request.Builder().url(url).build()
-        try {
+        // The download runs first and alone; the import starts
+        // only after the response is closed.
+        val downloaded: DownloadedList? = try {
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful && resp.code != HTTP_884_ACCEPTED) {
                     val snippet = serverErrorSnippet(readFirstChars(resp.body, 400))
                     val msg = if (snippet.isEmpty()) "HTTP ${resp.code}"
                     else "HTTP ${resp.code} — $snippet"
                     onProgress(ImportProgress.Failed(msg))
-                    return@withContext null
-                }
-                val rawStream = resp.body?.byteStream()
-                    ?: run {
+                    null
+                } else {
+                    val rawStream = resp.body?.byteStream()
+                    if (rawStream == null) {
                         onProgress(ImportProgress.Failed("Réponse vide du serveur"))
-                        return@withContext null
-                    }
-                // Raw-stream sniff on the BYTES, before any text
-                // decoding: a raw .ts stream is binary, not playlist
-                // text. Runs on BOTH paths — TS bytes / a video
-                // Content-Type can only be a stream, never an error page.
-                val buffered = rawStream.buffered()
-                // v1.0.4: an EMPTY body is a failure, never a list —
-                // even on 884. The provider server answers 884 with
-                // 0 bytes most of the time (seen 2026-11-30: one 200
-                // with a real list, then 884 + empty body); there is
-                // nothing to parse, so accepting the code must not
-                // produce a phantom channel or an empty Live TV.
-                if (isEmptyBody(buffered)) {
-                    val msg = if (resp.code == HTTP_884_ACCEPTED) {
-                        "Le serveur a refusé (HTTP 884) — réponse vide"
+                        null
                     } else {
-                        "Réponse vide du serveur"
+                        val tmp = try {
+                            createImportTempFile()
+                        } catch (e: Exception) {
+                            onProgress(ImportProgress.Failed(safeImportMessage(e)))
+                            return@use null
+                        }
+                        try {
+                            // Streaming copy (8 KiB buffer): the
+                            // whole body is never in memory.
+                            rawStream.buffered().use { input ->
+                                tmp.outputStream().buffered().use { out ->
+                                    input.copyTo(out)
+                                }
+                            }
+                            // v1.0.4: an EMPTY body is a failure,
+                            // never a list — even on 884. The
+                            // provider server answers 884 with
+                            // 0 bytes most of the time; there is
+                            // nothing to parse, so accepting the
+                            // code must not produce a phantom
+                            // channel or an empty Live TV.
+                            if (tmp.length() == 0L) {
+                                tmp.delete()
+                                val msg = if (resp.code == HTTP_884_ACCEPTED) {
+                                    "Le serveur a refusé (HTTP 884) — réponse vide"
+                                } else {
+                                    "Réponse vide du serveur"
+                                }
+                                onProgress(ImportProgress.Failed(msg))
+                                null
+                            } else {
+                                val contentType = resp.header("Content-Type")
+                                // Raw-stream sniff on the FILE
+                                // bytes, before any text decoding:
+                                // a raw .ts stream is binary, not
+                                // playlist text. Runs on BOTH paths
+                                // — TS bytes / a video Content-Type
+                                // can only be a stream, never an
+                                // error page.
+                                val forceSingle = try {
+                                    java.io.FileInputStream(tmp).buffered().use { buffered ->
+                                        looksLikeRawStream(buffered, contentType)
+                                    }
+                                } catch (_: Exception) {
+                                    false
+                                }
+                                // 884 only: peek at the first chars
+                                // so that, if the body turns out not
+                                // to be a list, the failure message
+                                // can show the 884 code + the
+                                // server's own words (coach's order
+                                // 2026-11-30 11:25). 2xx answers
+                                // keep the plain «Liste vide /
+                                // illisible» messages.
+                                var httpFailure: Pair<Int, String>? = null
+                                if (resp.code == HTTP_884_ACCEPTED) {
+                                    httpFailure = HTTP_884_ACCEPTED to
+                                        peekSnippetFromFile(tmp, contentType)
+                                }
+                                DownloadedList(tmp, contentType, forceSingle, httpFailure)
+                            }
+                        } catch (e: Throwable) {
+                            tmp.delete()
+                            throw e
+                        }
                     }
-                    onProgress(ImportProgress.Failed(msg))
-                    return@withContext null
                 }
-                val forceSingle =
-                    looksLikeRawStream(buffered, resp.header("Content-Type"))
-                val reader = playlistReader(buffered, resp.header("Content-Type"))
-                // 884 only: peek at the first chars (mark/reset, the
-                // stream is NOT consumed) so that, if the body turns
-                // out not to be a list, the failure message can show
-                // the 884 code + the server's own words (coach's
-                // order 2026-11-30 11:25). 2xx answers keep the plain
-                // «Liste vide / illisible» messages.
-                var httpFailure: Pair<Int, String>? = null
-                if (resp.code == HTTP_884_ACCEPTED) {
-                    httpFailure = HTTP_884_ACCEPTED to peekSnippet(reader)
-                }
-                importReader(profileId, url, reader, db, onProgress, httpFailure, forceSingle)
             }
         } catch (e: Throwable) {
-            // Throwable, not just Exception (v1.0.4): an Error during
-            // import must land on the Failed path too — never escape
-            // as an uncaught error that kills the process and strands
-            // the user on an empty Live TV.
+            // Throwable, not just Exception (v1.0.4): an Error
+            // during import must land on the Failed path too —
+            // never escape as an uncaught error that kills the
+            // process and strands the user on an empty Live TV.
             onProgress(ImportProgress.Failed(safeImportMessage(e)))
             null
+        }
+        if (downloaded == null) {
+            // Failed already emitted. A profile created for this
+            // import that never saved anything is an orphan —
+            // remove it (R-00B) instead of leaving an empty list.
+            deleteOrphanProfile(db, profileId)
+            return@withContext null
+        }
+        try {
+            importReader(
+                profileId, url,
+                { playlistReader(java.io.FileInputStream(downloaded.file), downloaded.contentType) },
+                db, onProgress, downloaded.httpFailure, downloaded.forceSingleStream
+            )
+        } catch (e: Throwable) {
+            onProgress(ImportProgress.Failed(safeImportMessage(e)))
+            null
+        } finally {
+            downloaded.file.delete()
         }
     }
 
@@ -460,23 +555,33 @@ object SourceImporter {
         profileId: String, context: Context, uri: Uri, db: AppDatabase,
         onProgress: (ImportProgress) -> Unit
     ): ImportResult? = withContext(Dispatchers.IO) {
-        val reader = try {
+        // Never import into the void (see [requireProfileForImport]).
+        if (!requireProfileForImport(db, profileId, onProgress)) {
+            return@withContext null
+        }
+        // A fresh stream per pass (v1.0.5): the file is read
+        // twice — discovery, then load — straight from the Uri,
+        // never copied to a temp file and never held in memory.
+        // The first open also proves the file is readable before
+        // the import starts.
+        val openReader: () -> BufferedReader = {
             if (uri.scheme == "file") {
                 playlistReader(java.io.FileInputStream(java.io.File(uri.path ?: "")), null)
             } else {
                 context.contentResolver.openInputStream(uri)?.let { playlistReader(it, null) }
-                    ?: run {
-                        onProgress(ImportProgress.Failed("Impossible de lire le fichier"))
-                        return@withContext null
-                    }
+                    ?: throw java.io.IOException("open failed")
             }
+        }
+        try {
+            openReader().close()
         } catch (e: Exception) {
             android.util.Log.e("SourceImporter", "local import read failed: ${e.javaClass.simpleName}")
             onProgress(ImportProgress.Failed("Impossible de lire le fichier"))
+            deleteOrphanProfile(db, profileId)
             return@withContext null
         }
         try {
-            importReader(profileId, uri.toString(), reader, db, onProgress)
+            importReader(profileId, uri.toString(), openReader, db, onProgress)
         } catch (e: Throwable) {
             // Parse / load failures must land on the Failed path
             // (back to the add-list screen with a short message),
@@ -499,87 +604,145 @@ object SourceImporter {
     // Shared parse + load
     // ------------------------------------------------------------------
 
+    /**
+     * The import NEVER assumes the profile exists (v1.0.5 —
+     * profile creation itself crashes in v1.0.4, so a missing
+     * or broken profile is a live possibility): the profile row
+     * is checked before any read or write. When the row is
+     * missing → clear Failed, nothing is written into the void
+     * (writing rows for a nonexistent profile would only die
+     * on the FK check, after the whole list was parsed). When
+     * the row exists but is disabled → it is re-enabled: the
+     * user just asked to import into this list, and a disabled
+     * profile contributes nothing to any screen, so importing
+     * into it without re-enabling would look exactly like the
+     * empty-lists bug. (Creation itself lives in
+     * ProfileRepository / the add UI, outside this file — this
+     * check is the import side's defence, not a replacement.)
+     */
+    private suspend fun requireProfileForImport(
+        db: AppDatabase, profileId: String, onProgress: (ImportProgress) -> Unit
+    ): Boolean {
+        val profile = db.profileDao().byId(profileId)
+        if (profile == null) {
+            onProgress(
+                ImportProgress.Failed("Profil introuvable : veuillez créer la liste à nouveau")
+            )
+            return false
+        }
+        if (!profile.enabled) {
+            db.profileDao().setEnabled(profileId, true)
+        }
+        return true
+    }
+
     private suspend fun importReader(
-        profileId: String, sourceRef: String, reader: BufferedReader,
+        profileId: String, sourceRef: String, openReader: () -> BufferedReader,
         db: AppDatabase, onProgress: (ImportProgress) -> Unit,
         httpFailure: Pair<Int, String>? = null,
         forceSingleStream: Boolean = false
     ): ImportResult? {
-        // Phase 1 — DISCOVERY: parse the whole list, count exactly.
-        // Content decides the type (v1.0.3): `#EXTM3U` first → list;
-        // HLS `#EXT-X-…` markers without channel `#EXTINF` → one
-        // media-playlist stream; a raw stream ([forceSingleStream])
-        // → one channel. Anything else that parses to zero entries
-        // is a clear error, never a phantom.
-        val parsed: M3uParser.ParseResult?
-        val entries: List<M3uParser.M3uEntry>
+        // Never import into the void (see [requireProfileForImport]).
+        if (!requireProfileForImport(db, profileId, onProgress)) return null
+        // Phase 1 — DISCOVERY (streaming): the whole list is
+        // counted exactly, keeping nothing but the counts.
+        // Content decides the type (v1.0.3): `#EXTM3U` first →
+        // list; HLS `#EXT-X-…` markers without channel `#EXTINF`
+        // → one media-playlist stream; a raw stream
+        // ([forceSingleStream]) → one channel. Anything else
+        // that parses to zero entries is a clear error, never a
+        // phantom.
         if (forceSingleStream) {
-            parsed = null
-            entries = listOf(singleChannelEntry(sourceRef))
-        } else {
-            parsed = M3uParser.parse(reader) { scanned ->
-                onProgress(ImportProgress.Discovering(scanned))
-            }
-            entries = when {
-                parsed.mediaPlaylist -> listOf(singleChannelEntry(sourceRef))
-                parsed.entries.isEmpty() -> {
-                    // A real failure: show a clear error and STOP here.
-                    // Nothing is stored, no profile is left with zero
-                    // items, and the UI never opens an empty Live TV.
-                    // 884 case (coach's order 2026-11-30 11:25): the code
-                    // + the server's own words are ALWAYS shown, so the
-                    // coach sees what the server said. The snippet is
-                    // UI-only and is never sent to ErrorReporter.
-                    val msg = if (httpFailure != null) {
-                        val (code, snippet) = httpFailure
-                        if (snippet.isNotEmpty()) "HTTP $code — $snippet"
-                        else "Le serveur a refusé (HTTP $code) — réponse vide"
-                    } else if (parsed.malformedLines > 0) {
-                        "Liste illisible : ${parsed.malformedLines} entrée(s) sans adresse, " +
-                            "aucune chaîne trouvée"
-                    } else {
-                        "Liste vide : aucune chaîne, aucun film, aucune série trouvée"
-                    }
-                    onProgress(ImportProgress.Failed(msg))
-                    return null
-                }
-                else -> parsed.entries
-            }
+            val single = singleChannelEntry(sourceRef)
+            val discovered = SourceCounts(channels = 1, films = 0, series = 0, packages = 1)
+            onProgress(ImportProgress.Discovered(discovered, 0))
+            return runStreamingLoad(
+                profileId, db, onProgress, null, single, discovered, 0, 1
+            )
         }
-        // Raw-stream path: nothing was parsed, zero malformed lines.
-        val malformed = parsed?.malformedLines ?: 0
-        val cls = M3uParser.classify(entries)
-        // Series are counted as SERIES (grouped by title), not as
-        // episode entries — the loaded count is the series rows.
-        val discoveredSeries = entries
-            .filter { it.kind == ContentKind.SERIES }
-            .map {
-                (it.seriesTitle ?: it.title) to
-                    (it.group ?: defaultPackageName(PackageKind.SERIES))
-            }.distinct().size
-        val discoveredPackages = entries.map {
-            val kind = when (it.kind) {
-                ContentKind.CHANNEL -> PackageKind.CHANNEL
-                ContentKind.FILM -> PackageKind.MOVIE
-                else -> PackageKind.SERIES
-            }
-            kind to (it.group ?: defaultPackageName(kind))
-        }.distinct().size
-        val discovered = SourceCounts(
-            channels = cls.channels.size, films = cls.films.size,
-            series = discoveredSeries, packages = discoveredPackages
-        )
-        onProgress(ImportProgress.Discovered(discovered, malformed))
-
-        // Phases 2 + 3 — load + verify in ONE transaction. Any
-        // mismatch throws inside the transaction and rolls back.
-        val loaded: SourceCounts
+        val discovery: M3uParser.Discovery
         try {
-            loaded = db.withTransaction {
-                loadIntoProfile(db, profileId, entries, discovered, onProgress)
+            discovery = openReader().use { reader ->
+                M3uParser.discover(reader) { scanned ->
+                    onProgress(ImportProgress.Discovering(scanned))
+                }
             }
         } catch (e: Throwable) {
             onProgress(ImportProgress.Failed(safeImportMessage(e)))
+            deleteOrphanProfile(db, profileId)
+            return null
+        }
+        if (discovery.mediaPlaylist) {
+            val single = singleChannelEntry(sourceRef)
+            val discovered = SourceCounts(channels = 1, films = 0, series = 0, packages = 1)
+            onProgress(ImportProgress.Discovered(discovered, discovery.malformed))
+            return runStreamingLoad(
+                profileId, db, onProgress, null, single,
+                discovered, discovery.malformed, 1
+            )
+        }
+        if (discovery.totalEntries == 0) {
+            // A real failure: show a clear error and STOP here.
+            // Nothing is stored, no profile is left with zero
+            // items, and the UI never opens an empty Live TV.
+            // 884 case (coach's order 2026-11-30 11:25): the code
+            // + the server's own words are ALWAYS shown, so the
+            // coach sees what the server said. The snippet is
+            // UI-only and is never sent to ErrorReporter.
+            val msg = if (httpFailure != null) {
+                val (code, snippet) = httpFailure
+                if (snippet.isNotEmpty()) "HTTP $code — $snippet"
+                else "Le serveur a refusé (HTTP $code) — réponse vide"
+            } else if (discovery.malformed > 0) {
+                "Liste illisible : ${discovery.malformed} entrée(s) sans adresse, " +
+                    "aucune chaîne trouvée"
+            } else {
+                "Liste vide : aucune chaîne, aucun film, aucune série trouvée"
+            }
+            onProgress(ImportProgress.Failed(msg))
+            deleteOrphanProfile(db, profileId)
+            return null
+        }
+        val discovered = SourceCounts(
+            channels = discovery.channels, films = discovery.films,
+            series = discovery.series, packages = discovery.packages
+        )
+        onProgress(ImportProgress.Discovered(discovered, discovery.malformed))
+        return runStreamingLoad(
+            profileId, db, onProgress, openReader, null,
+            discovered, discovery.malformed, discovery.totalEntries
+        )
+    }
+
+    /**
+     * Phases 2 + 3 — streaming load + verification. The load
+     * runs in ONE transaction (all-or-nothing, as before) that
+     * never holds more than the current 1000-entry batch in
+     * memory (plus the bounded matching / kept-id state — see
+     * [loadStreaming]); a failure rolls everything back.
+     * Then the GOLDEN RULE (v1.0.4, strengthened v1.0.5): the
+     * rows are re-read AFTER commit, outside any transaction —
+     * counts AND at least one row of each present kind, read
+     * through the same paged queries the UI reads — before Done
+     * is ever emitted. A failed import deletes an orphan profile
+     * (R-00B) so no empty profile is left behind.
+     */
+    private suspend fun runStreamingLoad(
+        profileId: String, db: AppDatabase, onProgress: (ImportProgress) -> Unit,
+        openReader: (() -> BufferedReader)?, singleEntry: M3uParser.M3uEntry?,
+        discovered: SourceCounts, malformed: Int, totalEntries: Int
+    ): ImportResult? {
+        val loaded: SourceCounts
+        try {
+            loaded = db.withTransaction {
+                loadStreaming(
+                    db, profileId, openReader, singleEntry,
+                    discovered, totalEntries, onProgress
+                )
+            }
+        } catch (e: Throwable) {
+            onProgress(ImportProgress.Failed(safeImportMessage(e)))
+            deleteOrphanProfile(db, profileId)
             return null
         }
         // GOLDEN RULE (v1.0.4 — the 2026-11-30 empty-screens bug):
@@ -588,21 +751,80 @@ object SourceImporter {
         // the transaction committed — a fresh read, outside the
         // transaction — and only report Done when the profile row
         // exists AND the counts read back match the discovered
-        // counts AND at least one item is really stored. Any
-        // mismatch (a save that vanished, a wrong profileId, a
-        // write the transaction thought it made) is a FAILURE:
-        // back to the add screen with a clear message, never an
-        // empty Live TV that looks like success. The caller deletes
-        // the empty profile on Failed, so no phantom profile stays.
-        val committed = try {
+        // counts AND at least one item is really stored (and
+        // readable through the UI's paged queries). Any mismatch
+        // is a FAILURE: back to the add screen with a clear
+        // message, never an empty Live TV that looks like
+        // success. The caller deletes the empty profile on
+        // Failed, so no phantom profile stays.
+        if (!verifyCommitted(db, profileId, discovered)) {
+            onProgress(
+                ImportProgress.Failed("Échec de l'enregistrement : veuillez réessayer")
+            )
+            deleteOrphanProfile(db, profileId)
+            return null
+        }
+        // R-11: exactMatch is computed, never a literal — both
+        // gates above already guarantee it, but the flag must
+        // say what was actually checked.
+        val exactMatch = loaded == discovered
+        if (!exactMatch) {
+            onProgress(
+                ImportProgress.Failed("Échec de l'enregistrement : veuillez réessayer")
+            )
+            deleteOrphanProfile(db, profileId)
+            return null
+        }
+        onProgress(ImportProgress.Done(discovered, loaded, malformed, exactMatch))
+        return ImportResult(profileId, discovered, loaded, malformed)
+    }
+
+    /**
+     * Post-commit gate (v1.0.5 — strengthened): fresh reads
+     * OUTSIDE any transaction. Counts must match AND at least
+     * one row of each present kind must be readable through the
+     * paged queries that read the same tables / entities the UI
+     * reads (channels / movies / series / episodes by profile).
+     * A count can pass while a row is unreadable; a row read
+     * proves the commit is visible through Room. The UI's
+     * full-library load is deliberately NOT used here — it
+     * would OOM on a 150 000-row library.
+     */
+    private suspend fun verifyCommitted(
+        db: AppDatabase, profileId: String, discovered: SourceCounts
+    ): Boolean {
+        return try {
+            db.profileDao().byId(profileId) ?: return false
             val catalog = db.catalogDao()
-            val profile = db.profileDao().byId(profileId)
-            profile != null && SourceCounts(
+            val counts = SourceCounts(
                 channels = catalog.countChannelsByProfile(profileId),
                 films = catalog.countMoviesByProfile(profileId),
                 series = catalog.countSeriesByProfile(profileId),
                 packages = catalog.countProviderPackagesByProfile(profileId)
-            ) == discovered && discovered.itemsTotal > 0
+            )
+            if (counts != discovered || discovered.itemsTotal <= 0) return false
+            // Packages too: the screens derive their package
+            // lists from the packages table, so at least one
+            // provider package must be readable when any was
+            // discovered (a count can pass while the rows the UI
+            // groups by are gone).
+            if (discovered.packages > 0 &&
+                catalog.packagesByProfile(profileId)
+                    .none { !it.userCreated }
+            ) return false
+            val ids = listOf(profileId)
+            if (discovered.channels > 0 &&
+                catalog.channelsByProfilesPaged(ids, 1, 0).isEmpty()
+            ) return false
+            if (discovered.films > 0 &&
+                catalog.moviesByProfilesPaged(ids, 1, 0).isEmpty()
+            ) return false
+            if (discovered.series > 0) {
+                val first = catalog.seriesByProfilesPaged(ids, 1, 0)
+                if (first.isEmpty()) return false
+                if (catalog.episodesBySeriesPaged(first[0].id, 1, 0).isEmpty()) return false
+            }
+            true
         } catch (e: Throwable) {
             android.util.Log.e(
                 "SourceImporter",
@@ -610,14 +832,59 @@ object SourceImporter {
             )
             false
         }
-        if (!committed) {
-            onProgress(
-                ImportProgress.Failed("Échec de l'enregistrement : veuillez réessayer")
-            )
-            return null
+    }
+
+    /**
+     * R-00B: a profile that never completed an import
+     * (`lastImportAt == null`) and holds zero rows is an orphan
+     * left by a failed import — delete it so no empty profile
+     * can open an empty Live TV. NEVER deletes a profile that
+     * completed an import (`lastImportAt != null`) or that still
+     * holds rows (e.g. an edit whose re-import failed keeps its
+     * old content). Best-effort: never throws.
+     */
+    private suspend fun deleteOrphanProfile(db: AppDatabase, profileId: String) {
+        try {
+            val profile = db.profileDao().byId(profileId) ?: return
+            if (profile.lastImportAt != null) return
+            val catalog = db.catalogDao()
+            val rows = catalog.countChannelsByProfile(profileId) +
+                catalog.countMoviesByProfile(profileId) +
+                catalog.countSeriesByProfile(profileId)
+            if (rows == 0) db.profileDao().delete(profileId)
+        } catch (_: Throwable) {
+            // Best-effort only.
         }
-        onProgress(ImportProgress.Done(discovered, loaded, malformed, true))
-        return ImportResult(profileId, discovered, loaded, malformed)
+    }
+
+    /**
+     * R-00B startup sweep (call once at startup, e.g. from the
+     * splash, BEFORE routing to Live TV): deletes every orphan
+     * profile — never imported AND zero rows — left behind by a
+     * process death mid-import, which no in-import cleanup can
+     * ever see. Profiles that completed an import, or that hold
+     * any rows, are never touched. Returns how many were
+     * deleted. (Not called from the import path itself; the
+     * coordinator wires the call site — SplashActivity is
+     * outside this task's files.)
+     */
+    suspend fun deleteOrphanedProfiles(db: AppDatabase): Int {
+        var deleted = 0
+        try {
+            val catalog = db.catalogDao()
+            for (profile in db.profileDao().withNoImport()) {
+                val rows = catalog.countChannelsByProfile(profile.id) +
+                    catalog.countMoviesByProfile(profile.id) +
+                    catalog.countSeriesByProfile(profile.id)
+                if (rows == 0) {
+                    db.profileDao().delete(profile.id)
+                    deleted++
+                }
+            }
+        } catch (_: Throwable) {
+            // Best-effort only.
+        }
+        return deleted
     }
 
     /**
@@ -642,32 +909,78 @@ object SourceImporter {
     }
 
     /**
-     * The load itself. Must run inside [withTransaction].
-     * Returns the counts read back from the database; throws when
-     * they differ from [discovered] (the transaction then rolls back).
+     * Per-series streaming state (v1.0.5): one small record per
+     * distinct series (title + group) — never the episode rows.
+     * [row] is the series row as written (for the final
+     * seasonsCount update); [nextEp] is the fallback episode
+     * number for episodes without SxxExx.
      */
-    private suspend fun loadIntoProfile(
-        db: AppDatabase, profileId: String, entries: List<M3uParser.M3uEntry>,
-        discovered: SourceCounts, onProgress: (ImportProgress) -> Unit
+    private class SeriesState(
+        val key: String,
+        var row: SeriesEntity,
+        var maxSeason: Int = 0,
+        var nextEp: Int = 1
+    )
+
+    /**
+     * The streaming load itself. MUST run inside [withTransaction]
+     * (the caller wraps it): one transaction, all-or-nothing.
+     *
+     * Memory (v1.0.5): the source is streamed in two passes and
+     * nothing grows with the list size except
+     *  - the current 1000-entry pending batch + its upsert
+     *    buffers (flushed per batch, then cleared),
+     *  - one small [SeriesState] per distinct series,
+     *  - the kept-id sets (one id string per kept row — the only
+     *    unbounded state, ~150 k ids worst case),
+     *  - the per-title series queues (existing rows with a title
+     *    seen in this import; leftovers are the stale rows the
+     *    sweep deletes).
+     * In particular there is NO full entry list, NO full upsert
+     * list, and NO full existing-rows queue — the three copies
+     * that OOM-killed v1.0.4 on a 150 429-entry list (R-01).
+     *
+     * Matching keeps the old natural-key + occurrence semantics:
+     * (URL, title) for channels / films, title for series,
+     * (season, episode) for episodes — a stored row matches at
+     * most one incoming entry; a repeated entry creates a new
+     * row. Rows already consumed (in this import, any batch) are
+     * never matched again: the batch queries re-read the table,
+     * so a row upserted by an earlier batch is skipped via the
+     * kept-id sets. Stale rows are found afterwards by paging
+     * id-only scans and deleted chunked (≤500), never via a
+     * NOT IN list.
+     *
+     * Returns the counts read back from the database; throws
+     * when they differ from [discovered] (the transaction then
+     * rolls back).
+     */
+    private suspend fun loadStreaming(
+        db: AppDatabase, profileId: String,
+        openReader: (() -> BufferedReader)?, singleEntry: M3uParser.M3uEntry?,
+        discovered: SourceCounts, totalEntries: Int,
+        onProgress: (ImportProgress) -> Unit
     ): SourceCounts {
         val catalog = db.catalogDao()
         val profiles = db.profileDao()
         val favorites = db.favoriteDao()
 
-        // ---- existing state (for matching, management is preserved) ----
-        // Provider packages only for matching: a user package that
-        // happens to share a provider group's name is NOT the same package.
+        // ---- existing packages (small: bounded by package count) ----
         val existingPkgs = catalog.packagesByProfile(profileId)
         val pkgByKey = existingPkgs.filter { !it.userCreated }
-            .associateBy { it.kind to it.sourcePackageId }
-        // Seeded AFTER the matching queues are built (below): a new
-        // item's sortOrder must follow the highest ITEM sortOrder in
-        // its package, not the package's own sortOrder among packages
-        // (v1.0.4: a package at sortOrder 2 holding 500 channels gave
-        // every new channel sortOrder 3 — colliding with an existing
-        // row and bunching the new ones at the top of the package).
+            .associateBy { it.kind to it.sourcePackageId }.toMutableMap()
         val pkgSortNext = mutableMapOf<String, Int>()
-        for (pkg in existingPkgs) pkgSortNext[pkg.id] = 0
+        for (pkg in existingPkgs) {
+            // Next free ITEM sortOrder in this package, from the
+            // highest stored item (v1.0.4 fix, now via MAX queries
+            // instead of loading every row).
+            val max = maxOf(
+                catalog.maxChannelSortOrder(pkg.id),
+                catalog.maxMovieSortOrder(pkg.id),
+                catalog.maxSeriesSortOrder(pkg.id)
+            )
+            pkgSortNext[pkg.id] = max + 1
+        }
         val maxPkgSort = mutableMapOf<String, Int>()
         for (pkg in existingPkgs) {
             val cur = maxPkgSort[pkg.kind] ?: -1
@@ -679,8 +992,10 @@ object SourceImporter {
 
         // Package lookup/creation, in first-seen order. New provider
         // packages are appended at the end (highest sortOrder).
-        val pkgUpserts = mutableListOf<PackageEntity>()
-        val pkgByKeyLive = pkgByKey.toMutableMap()
+        // Pending new packages are flushed with every item batch
+        // (never accumulated across the whole import).
+        val pkgBatch = mutableListOf<PackageEntity>()
+        val keptPackageIds = existingPkgs.filter { it.userCreated }.map { it.id }.toMutableSet()
         var pkgOriginIndex = 0
         val pkgOrigin = mutableMapOf<Pair<String, String>, Int>()
         for (pkg in existingPkgs) {
@@ -692,7 +1007,10 @@ object SourceImporter {
         }
         fun ensurePackage(kind: PackageKind, group: String): PackageEntity {
             val key = kind.name to group
-            pkgByKeyLive[key]?.let { return it }
+            pkgByKey[key]?.let {
+                keptPackageIds += it.id
+                return it
+            }
             val sort = (maxPkgSort[kind.name] ?: -1) + 1
             maxPkgSort[kind.name] = sort
             val pkg = PackageEntity(
@@ -703,360 +1021,383 @@ object SourceImporter {
                 sortOrder = sort, originSortOrder = pkgOriginIndex
             )
             pkgOriginIndex++
-            pkgByKeyLive[key] = pkg
-            pkgUpserts += pkg
+            pkgByKey[key] = pkg
+            pkgBatch += pkg
             pkgSortNext[pkg.id] = 0
+            keptPackageIds += pkg.id
             return pkg
         }
 
-        // ---- existing items, keyed by natural key (occurrence queues) ----
-        // The key is (URL, title) — NEVER the current package (v1.0.4):
-        // the old key (URL + title + CURRENT package name) matched
-        // nothing when the provider renamed a package, or when the user
-        // had moved the item to their own package — so the row was
-        // deleted as stale (favorites and §41 edits died with it) and
-        // a brand-new row was created. The package is resolved at
-        // match time instead (see the insert loop): a row the user
-        // moved stays where they put it; a row still in its provider
-        // package follows the provider's current package.
-        val channelQueue = mutableMapOf<String, ArrayDeque<ChannelEntity>>()
-        for (c in catalog.channelsByProfile(profileId)) {
-            val key = listOf(c.sourceUrl, c.name).joinToString("\u0001")
-            channelQueue.getOrPut(key) { ArrayDeque() }.addLast(c)
-        }
-        val movieQueue = mutableMapOf<String, ArrayDeque<MovieEntity>>()
-        for (m in catalog.moviesByProfile(profileId)) {
-            val key = listOf(m.sourceUrl, m.title).joinToString("\u0001")
-            movieQueue.getOrPut(key) { ArrayDeque() }.addLast(m)
-        }
-        val seriesQueue = mutableMapOf<String, ArrayDeque<SeriesEntity>>()
-        for (s in catalog.seriesByProfile(profileId)) {
-            val key = s.title
-            seriesQueue.getOrPut(key) { ArrayDeque() }.addLast(s)
-        }
-        // Episodes of ALL series in batched queries (≤500 ids per
-        // statement — SQLite's variable limit), not one query per
-        // series (v1.0.4: thousands of series meant thousands of
-        // round-trips inside one transaction).
-        val episodeQueues = mutableMapOf<String, MutableMap<String, ArrayDeque<EpisodeEntity>>>()
-        for (s in seriesQueue.values.flatten()) {
-            episodeQueues[s.id] = mutableMapOf()
-        }
-        for (chunk in episodeQueues.keys.toList().chunked(BATCH)) {
-            for (e in catalog.episodesBySeriesIds(chunk)) {
-                val key = "${e.seasonNumber}:${e.episodeNumber}"
-                episodeQueues.getOrPut(e.seriesId) { mutableMapOf() }
-                    .getOrPut(key) { ArrayDeque() }.addLast(e)
-            }
-        }
-
-        // Seed nextSort from the highest stored ITEM sortOrder per
-        // package (channels + films + series) — see the pkgSortNext
-        // note above.
-        for (c in channelQueue.values.flatten()) {
-            val cur = pkgSortNext[c.packageId] ?: 0
-            if (c.sortOrder + 1 > cur) pkgSortNext[c.packageId] = c.sortOrder + 1
-        }
-        for (m in movieQueue.values.flatten()) {
-            val cur = pkgSortNext[m.packageId] ?: 0
-            if (m.sortOrder + 1 > cur) pkgSortNext[m.packageId] = m.sortOrder + 1
-        }
-        for (s in seriesQueue.values.flatten()) {
-            val cur = pkgSortNext[s.packageId] ?: 0
-            if (s.sortOrder + 1 > cur) pkgSortNext[s.packageId] = s.sortOrder + 1
-        }
-
-        val channelUpserts = mutableListOf<ChannelEntity>()
-        val movieUpserts = mutableListOf<MovieEntity>()
-        val seriesUpserts = mutableListOf<SeriesEntity>()
-        val episodeUpserts = mutableListOf<EpisodeEntity>()
-        val keptPackageIds = existingPkgs.filter { it.userCreated }.map { it.id }.toMutableSet()
-        val keptChannelIds = mutableSetOf<String>()
-        val keptMovieIds = mutableSetOf<String>()
-        val keptSeriesIds = mutableSetOf<String>()
-        val deletedIds = mutableSetOf<String>()
-        var channelNumber = 0
-        var processed = 0
-        // What the 150 429 counter means (v1.0.3): totalItems is the
-        // number of ENTRIES = channels + films + INDIVIDUAL EPISODES
-        // (every S01E01 line is one entry). It is the amount of work
-        // being done, so Loading shows it. The FINAL counts shown
-        // (Done / toast) are the GROUPED ones: series count as one
-        // series row each, not as episode entries.
-        val totalItems = entries.size
-
         // Origin order inside each package (for originSortOrder).
         val originIndexByPackage = mutableMapOf<String, Int>()
-
         fun nextSort(packageId: String): Int {
             val next = pkgSortNext[packageId] ?: 0
             pkgSortNext[packageId] = next + 1
             return next
         }
-
         fun nextOrigin(packageId: String): Int {
             val next = originIndexByPackage[packageId] ?: 0
             originIndexByPackage[packageId] = next + 1
             return next
         }
 
-        // ---- series entries are grouped: one Series + its Episodes ----
-        val seriesGroups = LinkedHashMap<String, MutableList<M3uParser.M3uEntry>>()
-        val ordered = mutableListOf<M3uParser.M3uEntry>()
-        for (e in entries) {
-            if (e.kind == ContentKind.SERIES) {
-                val base = e.seriesTitle ?: e.title
-                val g = groupOf(e, PackageKind.SERIES)
-                seriesGroups.getOrPut("$base\u0001$g") { mutableListOf() }.add(e)
-            } else {
-                ordered.add(e)
+        // ---- kept ids (one id string per kept row — see header) ----
+        val keptChannelIds = mutableSetOf<String>()
+        val keptMovieIds = mutableSetOf<String>()
+        val keptSeriesIds = mutableSetOf<String>()
+        val keptEpisodeIds = mutableSetOf<String>()
+
+        // ---- per-title series queues (existing rows, occurrence order) ----
+        val seriesQueues = mutableMapOf<String, ArrayDeque<SeriesEntity>>()
+        val seriesStates = LinkedHashMap<String, SeriesState>()
+
+        // ---- batch buffers (flushed per LOAD_BATCH, then cleared) ----
+        val channelBatch = mutableListOf<ChannelEntity>()
+        val movieBatch = mutableListOf<MovieEntity>()
+        val seriesBatch = mutableListOf<SeriesEntity>()
+        val episodeBatch = mutableListOf<EpisodeEntity>()
+
+        var channelNumber = 0
+        var processed = 0
+
+        suspend fun flushBatches() {
+            if (pkgBatch.isNotEmpty()) {
+                catalog.upsertPackages(pkgBatch.toList())
+                pkgBatch.clear()
+            }
+            if (channelBatch.isNotEmpty()) {
+                catalog.upsertChannels(channelBatch.toList())
+                channelBatch.clear()
+            }
+            if (movieBatch.isNotEmpty()) {
+                catalog.upsertMovies(movieBatch.toList())
+                movieBatch.clear()
+            }
+            if (seriesBatch.isNotEmpty()) {
+                catalog.upsertSeriesList(seriesBatch.toList())
+                seriesBatch.clear()
+            }
+            if (episodeBatch.isNotEmpty()) {
+                catalog.upsertEpisodes(episodeBatch.toList())
+                episodeBatch.clear()
             }
         }
 
-        // ---- channels & films ----
-        for (e in ordered) {
-            when (e.kind) {
-                ContentKind.CHANNEL -> {
-                    val pkg = ensurePackage(PackageKind.CHANNEL, groupOf(e, PackageKind.CHANNEL))
-                    keptPackageIds += pkg.id
-                    channelNumber++
-                    val key = listOf(e.url, e.title).joinToString("\u0001")
-                    val old = channelQueue[key]?.removeFirstOrNull()
-                    val origin = nextOrigin(pkg.id)
-                    if (old != null) {
-                        keptChannelIds += old.id
-                        // Package follow (v1.0.4): the row stays where
-                        // the USER put it (packageId != originPackageId
-                        // means the user moved it — a move survives
-                        // re-import), but when the row still sits in
-                        // its provider package it follows the
-                        // provider's current package — a renamed
-                        // package no longer orphans the row (its old
-                        // package row is deleted as stale below) and
-                        // no longer deletes it (favorites + §41 edits
-                        // survive a rename). A row that changes
-                        // package is appended at the end of the new
-                        // package.
-                        val moved = old.packageId == old.originPackageId &&
-                            old.packageId != pkg.id
-                        channelUpserts += old.copy(
-                            sourceUrl = e.url, name = e.title, logoUrl = e.logo,
-                            channelNumber = channelNumber,
-                            packageId = if (moved) pkg.id else old.packageId,
-                            sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
-                            originSortOrder = origin, originPackageId = pkg.id
-                        )
-                    } else {
-                        channelUpserts += ChannelEntity(
-                            id = UUID.randomUUID().toString(),
-                            profileId = profileId, packageId = pkg.id,
-                            sourceUrl = e.url, name = e.title, logoUrl = e.logo,
-                            channelNumber = channelNumber,
-                            sortOrder = nextSort(pkg.id), originSortOrder = origin,
-                            originPackageId = pkg.id
-                        ).also { keptChannelIds += it.id }
-                    }
-                }
-                ContentKind.FILM -> {
-                    val pkg = ensurePackage(PackageKind.MOVIE, groupOf(e, PackageKind.MOVIE))
-                    keptPackageIds += pkg.id
-                    val key = listOf(e.url, e.title).joinToString("\u0001")
-                    val old = movieQueue[key]?.removeFirstOrNull()
-                    val origin = nextOrigin(pkg.id)
-                    if (old != null) {
-                        keptMovieIds += old.id
-                        // Same package-follow rule as channels (see above).
-                        val moved = old.packageId == old.originPackageId &&
-                            old.packageId != pkg.id
-                        movieUpserts += old.copy(
-                            sourceUrl = e.url, title = e.title, posterUrl = e.logo,
-                            packageId = if (moved) pkg.id else old.packageId,
-                            sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
-                            originSortOrder = origin, originPackageId = pkg.id
-                        )
-                    } else {
-                        movieUpserts += MovieEntity(
-                            id = UUID.randomUUID().toString(),
-                            profileId = profileId, packageId = pkg.id,
-                            sourceUrl = e.url, title = e.title, posterUrl = e.logo,
-                            sortOrder = nextSort(pkg.id), originSortOrder = origin,
-                            originPackageId = pkg.id
-                        ).also { keptMovieIds += it.id }
-                    }
-                }
-                else -> Unit
+        fun emitLoading() {
+            onProgress(ImportProgress.Loading(processed, totalEntries))
+        }
+
+        /** Feeds every entry of the source to [consume], once. */
+        suspend fun feedEntries(consume: suspend (M3uParser.M3uEntry) -> Unit) {
+            val single = singleEntry
+            if (single != null) {
+                consume(single)
+                return
             }
-            processed++
-            if (processed % 200 == 0) {
-                onProgress(ImportProgress.Loading(processed, totalItems))
+            openReader!!().use { reader ->
+                for (e in M3uParser.streamEntries(reader)) consume(e)
             }
         }
 
-        // ---- series + episodes ----
-        for ((_, eps) in seriesGroups) {
-            val first = eps.first()
-            val pkg = ensurePackage(PackageKind.SERIES, groupOf(first, PackageKind.SERIES))
-            keptPackageIds += pkg.id
-            val base = first.seriesTitle ?: first.title
-            val key = base
-            val old = seriesQueue[key]?.removeFirstOrNull()
+        /** First sight of a series (title + group): match the stored row or create it. */
+        suspend fun ensureSeriesState(e: M3uParser.M3uEntry): SeriesState {
+            val base = e.seriesTitle ?: e.title
+            val group = groupOf(e, PackageKind.SERIES)
+            val key = "$base\u0001$group"
+            seriesStates[key]?.let { return it }
+            val pkg = ensurePackage(PackageKind.SERIES, group)
+            var queue = seriesQueues[base]
+            if (queue == null) {
+                val rows = catalog.seriesByProfileAndTitles(profileId, listOf(base))
+                queue = ArrayDeque(rows.filter { it.id !in keptSeriesIds })
+                seriesQueues[base] = queue
+            }
+            val old = queue.removeFirstOrNull()
             val origin = nextOrigin(pkg.id)
-            val seriesId: String
-            var maxSeason = 0
+            val row: SeriesEntity
             if (old != null) {
-                seriesId = old.id
                 keptSeriesIds += old.id
-                // Same package-follow rule as channels (see above).
+                // Same package-follow rule as channels (see below).
                 val moved = old.packageId == old.originPackageId &&
                     old.packageId != pkg.id
-                seriesUpserts += old.copy(
-                    sourceUrl = first.url, title = base, posterUrl = first.logo,
+                row = old.copy(
+                    sourceUrl = e.url, title = base, posterUrl = e.logo,
                     packageId = if (moved) pkg.id else old.packageId,
                     sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
                     originSortOrder = origin, originPackageId = pkg.id
                 )
             } else {
-                seriesId = UUID.randomUUID().toString()
-                seriesUpserts += SeriesEntity(
-                    id = seriesId, profileId = profileId, packageId = pkg.id,
-                    sourceUrl = first.url, title = base, posterUrl = first.logo,
+                row = SeriesEntity(
+                    id = UUID.randomUUID().toString(), profileId = profileId, packageId = pkg.id,
+                    sourceUrl = e.url, title = base, posterUrl = e.logo,
                     sortOrder = nextSort(pkg.id), originSortOrder = origin,
                     originPackageId = pkg.id
                 )
-                keptSeriesIds += seriesId
+                keptSeriesIds += row.id
             }
-            val epQueue = episodeQueues[seriesId]
-            var nextEp = 1
-            for (ep in eps) {
-                val season = ep.season ?: 1
-                val episodeNo = ep.episode ?: nextEp
-                if (episodeNo >= nextEp) nextEp = episodeNo + 1
-                if (season > maxSeason) maxSeason = season
-                val epKey = "$season:$episodeNo"
-                val oldEp = epQueue?.get(epKey)?.removeFirstOrNull()
+            seriesBatch += row
+            val state = SeriesState(key, row)
+            seriesStates[key] = state
+            return state
+        }
+
+        /** One 1000-entry batch of pass 2a: channels + films + series rows. */
+        suspend fun processBatch2a(batch: List<M3uParser.M3uEntry>) {
+            // Match existing channels / films by natural key, one
+            // batched query per kind (URLs chunked ≤500). Rows
+            // already consumed by an earlier batch are skipped
+            // via the kept-id sets (the query re-reads the table,
+            // so it also returns rows this import just wrote).
+            val channelQueue = mutableMapOf<String, ArrayDeque<ChannelEntity>>()
+            val movieQueue = mutableMapOf<String, ArrayDeque<MovieEntity>>()
+            val urls = batch.filter { it.kind != ContentKind.SERIES }
+                .map { it.url }.distinct()
+            for (urlChunk in urls.chunked(BATCH)) {
+                for (c in catalog.channelsByProfileAndUrls(profileId, urlChunk)) {
+                    if (c.id in keptChannelIds) continue
+                    val key = listOf(c.sourceUrl, c.name).joinToString("\u0001")
+                    channelQueue.getOrPut(key) { ArrayDeque() }.addLast(c)
+                }
+                for (m in catalog.moviesByProfileAndUrls(profileId, urlChunk)) {
+                    if (m.id in keptMovieIds) continue
+                    val key = listOf(m.sourceUrl, m.title).joinToString("\u0001")
+                    movieQueue.getOrPut(key) { ArrayDeque() }.addLast(m)
+                }
+            }
+            for (e in batch) {
+                when (e.kind) {
+                    ContentKind.CHANNEL -> {
+                        val pkg = ensurePackage(PackageKind.CHANNEL, groupOf(e, PackageKind.CHANNEL))
+                        channelNumber++
+                        val key = listOf(e.url, e.title).joinToString("\u0001")
+                        val old = channelQueue[key]?.removeFirstOrNull()
+                        val origin = nextOrigin(pkg.id)
+                        if (old != null) {
+                            keptChannelIds += old.id
+                            // Package follow (v1.0.4): the row stays where
+                            // the USER put it (packageId != originPackageId
+                            // means the user moved it — a move survives
+                            // re-import), but when the row still sits in
+                            // its provider package it follows the
+                            // provider's current package — a renamed
+                            // package no longer orphans the row (its old
+                            // package row is deleted as stale below) and
+                            // no longer deletes it (favorites + §41 edits
+                            // survive a rename). A row that changes
+                            // package is appended at the end of the new
+                            // package.
+                            val moved = old.packageId == old.originPackageId &&
+                                old.packageId != pkg.id
+                            channelBatch += old.copy(
+                                sourceUrl = e.url, name = e.title, logoUrl = e.logo,
+                                channelNumber = channelNumber,
+                                packageId = if (moved) pkg.id else old.packageId,
+                                sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
+                                originSortOrder = origin, originPackageId = pkg.id
+                            )
+                        } else {
+                            channelBatch += ChannelEntity(
+                                id = UUID.randomUUID().toString(),
+                                profileId = profileId, packageId = pkg.id,
+                                sourceUrl = e.url, name = e.title, logoUrl = e.logo,
+                                channelNumber = channelNumber,
+                                sortOrder = nextSort(pkg.id), originSortOrder = origin,
+                                originPackageId = pkg.id
+                            ).also { keptChannelIds += it.id }
+                        }
+                        processed++
+                        if (processed % 200 == 0) emitLoading()
+                    }
+                    ContentKind.FILM -> {
+                        val pkg = ensurePackage(PackageKind.MOVIE, groupOf(e, PackageKind.MOVIE))
+                        val key = listOf(e.url, e.title).joinToString("\u0001")
+                        val old = movieQueue[key]?.removeFirstOrNull()
+                        val origin = nextOrigin(pkg.id)
+                        if (old != null) {
+                            keptMovieIds += old.id
+                            // Same package-follow rule as channels (see above).
+                            val moved = old.packageId == old.originPackageId &&
+                                old.packageId != pkg.id
+                            movieBatch += old.copy(
+                                sourceUrl = e.url, title = e.title, posterUrl = e.logo,
+                                packageId = if (moved) pkg.id else old.packageId,
+                                sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
+                                originSortOrder = origin, originPackageId = pkg.id
+                            )
+                        } else {
+                            movieBatch += MovieEntity(
+                                id = UUID.randomUUID().toString(),
+                                profileId = profileId, packageId = pkg.id,
+                                sourceUrl = e.url, title = e.title, posterUrl = e.logo,
+                                sortOrder = nextSort(pkg.id), originSortOrder = origin,
+                                originPackageId = pkg.id
+                            ).also { keptMovieIds += it.id }
+                        }
+                        processed++
+                        if (processed % 200 == 0) emitLoading()
+                    }
+                    ContentKind.SERIES -> {
+                        // Series rows only here (first sight); the
+                        // episodes themselves are written in pass
+                        // 2b, and counted there.
+                        ensureSeriesState(e)
+                    }
+                    else -> Unit
+                }
+            }
+            flushBatches()
+        }
+
+        /** One 1000-entry batch of pass 2b: episodes of known series. */
+        suspend fun processBatch2b(batch: List<M3uParser.M3uEntry>) {
+            val batchStates = ArrayList<SeriesState>(batch.size)
+            val stateById = LinkedHashMap<String, SeriesState>()
+            for (e in batch) {
+                val st = ensureSeriesState(e)
+                batchStates += st
+                stateById[st.row.id] = st
+            }
+            // Existing episodes of these series (chunked ≤500 ids
+            // — the N+1-per-series pattern of v1.0.3 stays gone).
+            // Rows already consumed by an earlier batch are
+            // skipped via the kept-id set, as for channels.
+            val epQueue = mutableMapOf<String, ArrayDeque<EpisodeEntity>>()
+            for (idChunk in stateById.keys.chunked(BATCH)) {
+                for (ep in catalog.episodesBySeriesIds(idChunk)) {
+                    if (ep.id in keptEpisodeIds) continue
+                    val key = ep.seriesId + "\u0001" + ep.seasonNumber + ":" + ep.episodeNumber
+                    epQueue.getOrPut(key) { ArrayDeque() }.addLast(ep)
+                }
+            }
+            for ((e, state) in batch.zip(batchStates)) {
+                val seriesId = state.row.id
+                val season = e.season ?: 1
+                val episodeNo = e.episode ?: state.nextEp
+                if (episodeNo >= state.nextEp) state.nextEp = episodeNo + 1
+                if (season > state.maxSeason) state.maxSeason = season
+                val key = seriesId + "\u0001" + season + ":" + episodeNo
+                val oldEp = epQueue[key]?.removeFirstOrNull()
                 if (oldEp != null) {
-                    episodeUpserts += oldEp.copy(
-                        title = ep.title, sourceUrl = ep.url, thumbUrl = ep.logo
+                    keptEpisodeIds += oldEp.id
+                    episodeBatch += oldEp.copy(
+                        title = e.title, sourceUrl = e.url, thumbUrl = e.logo
                     )
                 } else {
-                    episodeUpserts += EpisodeEntity(
+                    episodeBatch += EpisodeEntity(
                         id = UUID.randomUUID().toString(), seriesId = seriesId,
                         seasonNumber = season, episodeNumber = episodeNo,
-                        title = ep.title, sourceUrl = ep.url, thumbUrl = ep.logo
-                    )
+                        title = e.title, sourceUrl = e.url, thumbUrl = e.logo
+                    ).also { keptEpisodeIds += it.id }
                 }
                 processed++
-                if (processed % 200 == 0) {
-                    onProgress(ImportProgress.Loading(processed, totalItems))
-                }
+                if (processed % 200 == 0) emitLoading()
             }
-            val idx = seriesUpserts.indexOfLast { it.id == seriesId }
-            if (idx >= 0) {
-                val s = seriesUpserts[idx]
-                // The fresh import IS the truth: a season the provider
-                // removed must drop the count (the old maxOf() kept a
-                // removed season displayed forever, v1.0.4).
-                seriesUpserts[idx] = s.copy(seasonsCount = maxSeason)
-            }
+            flushBatches()
         }
-        onProgress(ImportProgress.Loading(processed, totalItems))
 
-        // ---- write (batched) + deletes (chunked, profile-scoped) ----
+        /** Id-only page scan (stale sweep): no entity is ever materialised. */
+        suspend fun staleIds(
+            page: suspend (limit: Int, offset: Int) -> List<String>,
+            kept: Set<String>
+        ): List<String> {
+            val stale = mutableListOf<String>()
+            var offset = 0
+            while (true) {
+                val ids = page(ID_PAGE, offset)
+                if (ids.isEmpty()) break
+                for (id in ids) if (id !in kept) stale += id
+                if (ids.size < ID_PAGE) break
+                offset += ids.size
+            }
+            return stale
+        }
+
+        // ---- pass 2a: channels + films + series rows, streamed ----
+        // What the 150 429 counter means (v1.0.3): totalItems is the
+        // number of ENTRIES = channels + films + INDIVIDUAL EPISODES
+        // (every S01E01 line is one entry). It is the amount of work
+        // being done, so Loading shows it. The FINAL counts shown
+        // (Done / toast) are the GROUPED ones: series count as one
+        // series row each, not as episode entries.
+        val pending2a = ArrayList<M3uParser.M3uEntry>(LOAD_BATCH)
+        suspend fun flushPending2a() {
+            if (pending2a.isEmpty()) return
+            processBatch2a(pending2a.toList())
+            pending2a.clear()
+        }
+        feedEntries { e ->
+            pending2a += e
+            if (pending2a.size >= LOAD_BATCH) flushPending2a()
+        }
+        flushPending2a()
+        flushBatches()
+
+        // ---- pass 2b: episodes, streamed again ----
+        val pending2b = ArrayList<M3uParser.M3uEntry>(LOAD_BATCH)
+        suspend fun flushPending2b() {
+            if (pending2b.isEmpty()) return
+            processBatch2b(pending2b.toList())
+            pending2b.clear()
+        }
+        feedEntries { e ->
+            if (e.kind != ContentKind.SERIES) return@feedEntries
+            pending2b += e
+            if (pending2b.size >= LOAD_BATCH) flushPending2b()
+        }
+        flushPending2b()
+        flushBatches()
+        emitLoading()
+
+        // ---- write (final) + deletes (chunked, profile-scoped) ----
         //
         // v1.0.3 — the 2026-11-30 stall + "too many SQL variables":
-        // the write phase ran with NO progress after the last
-        // Loading(150429, 150429), and then a single
-        // `DELETE ... NOT IN (:keepIds)` with ~150 000 placeholders
-        // exceeded SQLite's variable limit (999 on API 28 / 32766
-        // max) and failed. Two fixes:
+        // a single `DELETE ... NOT IN (:keepIds)` with ~150 000
+        // placeholders exceeded SQLite's variable limit (999 on
+        // API 28 / 32766 max) and failed. The sweep below deletes
+        // EXACTLY the stale ids, computed from id-only page scans
+        // (kept ∪ stale == every row of this profile), via the
+        // *ByIds DAO methods with `IN (:ids)`, chunked to ≤500 ids
+        // per statement. A NOT IN list must NEVER be chunked:
+        // `NOT IN (chunk1)` would delete the rows of every other
+        // chunk. Every delete here is scoped to the profile being
+        // imported — no other profile's rows are ever touched
+        // (coach's standing rule: adding a new list never deletes
+        // the old lists).
         //
-        // 1. Deletes remove EXACTLY the stale ids, computed from this
-        //    profile's own matching queues (kept ∪ stale == every row
-        //    that existed at import start, so this removes precisely
-        //    what NOT IN removed), via the *ByIds DAO methods with
-        //    `IN (:ids)`, chunked to ≤500 ids per statement. A NOT IN
-        //    list must NEVER be chunked: `NOT IN (chunk1)` would
-        //    delete the rows of every other chunk. The delete-all-by-
-        //    profile branch is kept ONLY when the kept set is empty
-        //    (no placeholders — safe). Every delete here is scoped
-        //    to the profile being imported — no other profile's rows
-        //    are ever touched (coach's standing rule: adding a new
-        //    list never deletes the old lists).
-        //
-        // 2. Progress is emitted during the whole write (Saving,
-        //    then Verifying), so the bar never stands still at 100%.
+        // Progress is emitted during the whole write (Saving,
+        // then Verifying), so the bar never stands still at 100%.
+        val staleChannelIds = staleIds(
+            { l, o -> catalog.channelIdsByProfilePaged(profileId, l, o) }, keptChannelIds
+        )
+        val staleMovieIds = staleIds(
+            { l, o -> catalog.movieIdsByProfilePaged(profileId, l, o) }, keptMovieIds
+        )
+        val staleSeriesIds = staleIds(
+            { l, o -> catalog.seriesIdsByProfilePaged(profileId, l, o) }, keptSeriesIds
+        )
+        val staleEpisodeIds = staleIds(
+            { l, o -> catalog.episodeIdsByProfilePaged(profileId, l, o) }, keptEpisodeIds
+        )
+        // Provider packages this profile lost, per kind.
+        val stalePackageIds = existingPkgs
+            .filter { !it.userCreated && it.id !in keptPackageIds }.map { it.id }
+        // Favorites of removed items go with them (chunked below).
+        val deletedIds = staleChannelIds + staleMovieIds + staleSeriesIds + staleEpisodeIds
         // Existing provider packages keep their stored order; only
         // refresh originSortOrder for packages seen in this import.
-        for (pkg in existingPkgs) {
-            if (!pkg.userCreated) {
-                val origin = pkgOrigin[pkg.kind to pkg.sourcePackageId]
-                if (origin != null && pkg.originSortOrder != origin) {
-                    pkgUpserts += pkg.copy(originSortOrder = origin)
-                }
-            }
+        val pkgRefresh = existingPkgs.filter { pkg ->
+            !pkg.userCreated && pkg.id in keptPackageIds &&
+                (pkgOrigin[pkg.kind to pkg.sourcePackageId] ?: pkg.originSortOrder) != pkg.originSortOrder
+        }.map { pkg ->
+            pkg.copy(originSortOrder = pkgOrigin[pkg.kind to pkg.sourcePackageId] ?: pkg.originSortOrder)
         }
-        // Stale rows: leftovers of the matching queues (this profile only).
-        val staleChannelIds = channelQueue.values.flatten().map { it.id }
-        val staleMovieIds = movieQueue.values.flatten().map { it.id }
-        val staleSeriesIds = seriesQueue.values.flatten().map { it.id }
-        // Episodes, split by series: stale episodes of kept series
-        // vs. episodes of removed series (deleted explicitly before
-        // their series rows; the FK CASCADE would also remove them).
-        val staleEpisodesOfKeptSeries: Map<String, List<String>> =
-            keptSeriesIds.associateWith { seriesId ->
-                episodeQueues[seriesId]?.values?.flatten().orEmpty().map { it.id }
-            }
-        val staleEpisodesOfRemovedSeries: List<String> = episodeQueues
-            .filterKeys { it !in keptSeriesIds }
-            .values.flatMap { it.values.flatten() }.map { it.id }
-        val staleEpisodeIds =
-            staleEpisodesOfKeptSeries.values.flatten() + staleEpisodesOfRemovedSeries
-        // Episodes of kept series, grouped ONCE (filtering
-        // episodeUpserts per series inside the loop was
-        // O(series × episodes) — minutes on a big series list).
-        val episodesBySeriesUpsert = episodeUpserts.groupBy { it.seriesId }
-        // Provider packages this profile lost, per kind.
-        val stalePackageIdsByKind: Map<String, List<String>> =
-            PackageKind.values().associate { kind ->
-                kind.name to existingPkgs
-                    .filter { it.kind == kind.name && !it.userCreated && it.id !in keptPackageIds }
-                    .map { it.id }
-            }
-        // Kept provider packages per kind (for the empty-kept branch).
-        val keptPackageIdsByKind: Map<String, List<String>> =
-            PackageKind.values().associate { kind ->
-                val keptForKind = existingPkgs
-                    .filter { it.kind == kind.name && !it.userCreated && it.id in keptPackageIds }
-                    .map { it.id } + pkgUpserts
-                    .filter { it.kind == kind.name }
-                    .map { it.id }
-                kind.name to keptForKind
-            }
-        // Favorites of removed items go with them (chunked below).
-        deletedIds.addAll(staleChannelIds + staleMovieIds + staleSeriesIds + staleEpisodeIds)
 
         fun chunks(n: Int): Int = (n + BATCH - 1) / BATCH
-        var writeTotal = chunks(pkgUpserts.size) + chunks(channelUpserts.size) +
-            chunks(movieUpserts.size) + chunks(seriesUpserts.size) +
-            chunks(episodeUpserts.size) + chunks(deletedIds.size)
-        writeTotal += if (keptChannelIds.isEmpty()) 1 else chunks(staleChannelIds.size)
-        writeTotal += if (keptMovieIds.isEmpty()) 1 else chunks(staleMovieIds.size)
-        var episodeSteps = 0
-        for (seriesId in keptSeriesIds) {
-            val keptEp = episodesBySeriesUpsert[seriesId].orEmpty()
-            episodeSteps += if (keptEp.isEmpty()) 1
-            else chunks(staleEpisodesOfKeptSeries[seriesId].orEmpty().size)
-        }
-        episodeSteps += chunks(staleEpisodesOfRemovedSeries.size)
-        writeTotal += episodeSteps
-        writeTotal += if (keptSeriesIds.isEmpty()) 1 else chunks(staleSeriesIds.size)
-        for (kind in PackageKind.values()) {
-            val keptForKind = keptPackageIdsByKind[kind.name].orEmpty()
-            val stalePkgs = stalePackageIdsByKind[kind.name].orEmpty()
-            writeTotal += if (keptForKind.isEmpty()) {
-                existingPkgs.count { it.kind == kind.name && !it.userCreated }
-            } else chunks(stalePkgs.size)
-        }
+        val seriesUpdateChunks = chunks(seriesStates.size)
+        var writeTotal = seriesUpdateChunks + chunks(pkgRefresh.size) +
+            chunks(deletedIds.size) + chunks(staleEpisodeIds.size) +
+            chunks(staleChannelIds.size) + chunks(staleMovieIds.size) +
+            chunks(staleSeriesIds.size) + chunks(stalePackageIds.size)
         writeTotal = writeTotal.coerceAtLeast(1)
         var writeDone = 0
         fun emitSaving() {
@@ -1068,58 +1409,27 @@ object SourceImporter {
             emitSaving()
         }
         emitSaving()
-        for (batch in pkgUpserts.chunked(BATCH)) step { catalog.upsertPackages(batch) }
-        for (batch in channelUpserts.chunked(BATCH)) step { catalog.upsertChannels(batch) }
-        for (batch in movieUpserts.chunked(BATCH)) step { catalog.upsertMovies(batch) }
-        for (batch in seriesUpserts.chunked(BATCH)) step { catalog.upsertSeriesList(batch) }
-        for (batch in episodeUpserts.chunked(BATCH)) step { catalog.upsertEpisodes(batch) }
-
-        // ---- delete what the provider removed (favorites go with it) ----
-        for (ids in deletedIds.toList().chunked(BATCH)) step { favorites.deleteByIds(ids) }
-        if (keptChannelIds.isEmpty()) {
-            step { catalog.deleteChannelsByProfile(profileId) }
-        } else {
-            for (ids in staleChannelIds.chunked(BATCH)) step { catalog.deleteChannelsByIds(ids) }
-        }
-        if (keptMovieIds.isEmpty()) {
-            step { catalog.deleteMoviesByProfile(profileId) }
-        } else {
-            for (ids in staleMovieIds.chunked(BATCH)) step { catalog.deleteMoviesByIds(ids) }
-        }
-        // Episodes first (FK to series), then the series rows.
-        for (seriesId in keptSeriesIds) {
-            val keptEp = episodesBySeriesUpsert[seriesId].orEmpty()
-            if (keptEp.isEmpty()) {
-                step { catalog.deleteEpisodesBySeries(seriesId) }
-            } else {
-                for (ids in staleEpisodesOfKeptSeries[seriesId].orEmpty().chunked(BATCH)) {
-                    step { catalog.deleteEpisodesByIds(ids) }
-                }
+        // Final series rows: seasonsCount is the truth of THIS
+        // import (a season the provider removed must drop the
+        // count — the old maxOf() kept a removed season displayed
+        // forever, v1.0.4). Updated in chunks from the small
+        // state map, never from a full list.
+        for (chunk in seriesStates.values.chunked(BATCH)) {
+            step {
+                catalog.upsertSeriesList(chunk.map { it.row.copy(seasonsCount = it.maxSeason) })
             }
         }
-        for (ids in staleEpisodesOfRemovedSeries.chunked(BATCH)) {
-            step { catalog.deleteEpisodesByIds(ids) }
-        }
-        if (keptSeriesIds.isEmpty()) {
-            step { catalog.deleteSeriesByProfile(profileId) }
-        } else {
-            for (ids in staleSeriesIds.chunked(BATCH)) step { catalog.deleteSeriesByIds(ids) }
-        }
+        for (batch in pkgRefresh.chunked(BATCH)) step { catalog.upsertPackages(batch) }
+        // ---- delete what the provider removed (favorites go with it) ----
+        for (ids in deletedIds.chunked(BATCH)) step { favorites.deleteByIds(ids) }
+        // Episodes first (FK to series), then the series rows.
+        for (ids in staleEpisodeIds.chunked(BATCH)) step { catalog.deleteEpisodesByIds(ids) }
+        for (ids in staleChannelIds.chunked(BATCH)) step { catalog.deleteChannelsByIds(ids) }
+        for (ids in staleMovieIds.chunked(BATCH)) step { catalog.deleteMoviesByIds(ids) }
+        for (ids in staleSeriesIds.chunked(BATCH)) step { catalog.deleteSeriesByIds(ids) }
         // Provider packages not seen in this import are deleted.
         // User packages are never deleted by an import.
-        for (kind in PackageKind.values()) {
-            val keptForKind = keptPackageIdsByKind[kind.name].orEmpty()
-            val stalePkgs = stalePackageIdsByKind[kind.name].orEmpty()
-            if (keptForKind.isEmpty()) {
-                for (pkg in existingPkgs) {
-                    if (pkg.kind == kind.name && !pkg.userCreated) {
-                        step { catalog.deletePackage(pkg.id) }
-                    }
-                }
-            } else {
-                for (ids in stalePkgs.chunked(BATCH)) step { catalog.deletePackagesByIds(ids) }
-            }
-        }
+        for (ids in stalePackageIds.chunked(BATCH)) step { catalog.deletePackagesByIds(ids) }
         // Clamp: the bar must reach the end of the saving phase even
         // if a step count above was off by one.
         if (writeDone < writeTotal) {

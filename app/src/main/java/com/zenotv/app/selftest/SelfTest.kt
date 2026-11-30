@@ -542,11 +542,21 @@ object SelfTest {
 
         // --------------------------------------------------------------
         // 14 — Room database opens.
+        // v1.0.5 (R-06): the old check called libraryDao().all(),
+        // which materialised the whole library (150k rows) and OOM'd
+        // on a weak device. A COUNT probe proves the DB opens and
+        // reads with O(1) memory.
         // --------------------------------------------------------------
         checks += try {
             val db = AppDatabase.get(context)
-            db.libraryDao().all()
-            Check("db", "Base de données", Status.PASS, "Ouverte")
+            val catalog = db.catalogDao()
+            var total = 0
+            for (p in db.profileDao().all()) {
+                total += catalog.countChannelsByProfile(p.id)
+                total += catalog.countMoviesByProfile(p.id)
+                total += catalog.countSeriesByProfile(p.id)
+            }
+            Check("db", "Base de données", Status.PASS, "Ouverte ($total éléments)")
         } catch (e: Exception) {
             Check("db", "Base de données", Status.FAIL, e.message ?: "Erreur")
         }

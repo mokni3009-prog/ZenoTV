@@ -87,36 +87,43 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
 
       - name: Publish release
-        # v1.0.4 (coach's order 2026-11-30: fix the 4 fatal v1.0.3 bugs):
+        # v1.0.5 (coach's order 2026-11-30: fix the fatal v1.0.4 bugs —
+        # OutOfMemoryError on huge lists, empty lists in every screen,
+        # profile creation crash, missing crash reports):
         # publish ONLY the universal APK (arm64-v8a + armeabi-v7a in
         # one file — 64-bit and 32-bit) so the same download works on
         # every phone, tablet and TV box. The per-ABI splits stay as
         # CI artifacts.
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.4
-          name: Zeno TV v1.0.4
+          tag_name: v1.0.5
+          name: Zeno TV v1.0.5
           body: |
-            Zeno TV v1.0.4 — empty lists, Series and Settings crash fixed.
+            Zeno TV v1.0.5 — OutOfMemoryError, empty lists and profile crash fixed.
 
-            - Empty lists fixed: the loading page no longer advances to
-              Live TV unless the rows are really saved in the database
-              (post-commit verification); a failed save returns to the
-              add screen with a clear message instead of empty lists.
-            - Series opens: VodActivity now handles the Series intent
-              (onNewIntent) instead of showing the old Movies screen.
-            - Settings crash fixed on Android 9 (API 28):
-              hasOnLongClickListeners() is API 29+ and was called
-              unguarded — now guarded, with an API 28 fallback.
-            - HTTP 884 with an empty body is now a clear failure
-              (« Le serveur a refusé (HTTP 884) — réponse vide ») and
-              the import makes exactly one request (no fast retries).
-            - Full code review against the implementation plan
-              (data / UI / player): package-rename no longer deletes
-              rows and favorites on re-import, favorites chunked,
-              legacy audio focus on API 23-25, live edge recovery,
-              watchdog/position-loop leaks fixed, LRU cache 512 MiB,
-              VLC native probe in the self-test, and more.
+            - OutOfMemoryError fixed: the import now streams (playlist
+              to a temp file, discovery + load in 1000-entry batches,
+              flat memory — 74 MB peak at 150k and 300k entries under
+              -Xmx128m); the UI reads by pages (200 rows, 3-page
+              sliding window) instead of loading the whole library.
+            - Empty lists fixed (root causes): ProfileDao.upsert was
+              INSERT OR REPLACE — REPLACE deleted the profile row and
+              CASCADE wiped all its content after a successful import;
+              now INSERT OR IGNORE + UPDATE. The splash sweeps orphan
+              profiles and only goes to Live TV when rows are really
+              stored.
+            - Profile creation crash fixed: ProfilesActivity.load()
+              built an entity for every row (dao.all()) on every open
+              and OOM'd — now COUNT(*) queries only; creation failures
+              show a clear French message instead of crashing.
+            - Crash reports fixed: the crash handler now catches
+              Throwable (OutOfMemoryError used to escape it, so no
+              report was ever sent); every report carries a memory
+              snapshot + phase breadcrumb; the report queue is capped
+              at the newest 100; the device log rotates at 512 KB.
+            - Player buffer now scales with device RAM (halved under
+              2 GB total RAM); the self-test DB check uses COUNT
+              instead of loading the library; LAN listings are capped.
             - Same permanent signing key, same permissions, targetSdk 36.
 
             Universal APK: arm64-v8a + armeabi-v7a in one file — the

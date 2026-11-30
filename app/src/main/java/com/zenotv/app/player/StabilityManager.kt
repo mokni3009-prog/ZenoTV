@@ -223,8 +223,32 @@ class StabilityManager(private val context: Context) {
         }
     }
 
-    fun bufferProfile(): BufferProfile =
-        PROFILES[_networkClass.value] ?: PROFILES.getValue(NetworkClass.FAST)
+    /**
+     * v1.0.5 (R-03, plan §22 technique 124): the max buffer scales
+     * with the device's RAM. On a device with under 2 GB total RAM
+     * the max buffer is halved, so the player never reserves a
+     * 120 s buffer the device cannot afford. All three engines get
+     * the scaled profile through PlayerController.setBufferProfile.
+     */
+    private val lowRamScale: Float by lazy {
+        try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE)
+                as android.app.ActivityManager
+            val info = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            if (info.totalMem > 0 && info.totalMem < 2L * 1024 * 1024 * 1024) 0.5f else 1f
+        } catch (_: Throwable) {
+            1f
+        }
+    }
+
+    fun bufferProfile(): BufferProfile {
+        val base = PROFILES[_networkClass.value] ?: PROFILES.getValue(NetworkClass.FAST)
+        if (lowRamScale >= 1f) return base
+        return base.copy(
+            maxBufferMs = (base.maxBufferMs * lowRamScale).toInt().coerceAtLeast(15_000)
+        )
+    }
 
     // NOTE (plan §34): the silent-retry budget, the backoff and the
     // switch-once rule used to live here (noteSilentRetry /

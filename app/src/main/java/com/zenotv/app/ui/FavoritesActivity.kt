@@ -2,6 +2,7 @@ package com.zenotv.app.ui
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.view.SurfaceView
 import android.view.View
 import android.widget.ImageView
@@ -45,7 +46,7 @@ class FavoritesActivity : FullScreenActivity() {
 
     private val channelsAdapter = ChannelRowAdapter(
         emptyList(), null,
-        onClick = { item -> onChannelClick(item) },
+        onClick = { item, _ -> onChannelClick(item) },
         onStar = { item -> removeFavorite(item) },
         onLongPress = { item -> openChannelMenu(item) }
     )
@@ -139,8 +140,20 @@ class FavoritesActivity : FullScreenActivity() {
 
     private fun load() {
         lifecycleScope.launch {
-            val favs = withContext(Dispatchers.IO) {
-                ContentStore.favorites(this@FavoritesActivity)
+            // Favorites are user stars only — small by nature, but
+            // capped at 500 (ContentStore.FAVORITE_CAP) so a corrupt
+            // favorites table can never OOM this screen.
+            val favs = try {
+                withContext(Dispatchers.IO) {
+                    ContentStore.favorites(this@FavoritesActivity)
+                }
+            } catch (t: Throwable) {
+                // A read failure leaves the (already visible) empty
+                // sections instead of killing the screen. Log only
+                // the exception TYPE (never the message — it can
+                // embed SQL).
+                Log.e("Favorites", "read failed: ${t.javaClass.simpleName}")
+                return@launch
             }
             favChannels = favs.filter { it.kind == ContentKind.CHANNEL.name }
             val films = favs.filter { it.kind == ContentKind.FILM.name }

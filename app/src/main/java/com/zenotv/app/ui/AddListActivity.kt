@@ -22,9 +22,11 @@ import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
 import com.zenotv.app.data.AppDatabase
 import com.zenotv.app.data.PlaylistSourceEntity
+import com.zenotv.app.data.ProfileEntity
 import com.zenotv.app.data.ProfileRepository
 import com.zenotv.app.data.SourceImporter
 import com.zenotv.app.data.SourceType
+import com.zenotv.app.report.ErrorReporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -355,6 +357,7 @@ class AddListActivity : FullScreenActivity() {
                     // never opens on partial content.
                     if (!p.exactMatch) {
                         importing = false
+                        ErrorReporter.setPhase("add-list")
                         hideLoadingOverlay()
                         addButton.isEnabled = true
                         addButton.setText(R.string.ui_retry)
@@ -397,6 +400,7 @@ class AddListActivity : FullScreenActivity() {
                 }
                 is SourceImporter.ImportProgress.Failed -> {
                     importing = false
+                    ErrorReporter.setPhase("add-list")
                     hideLoadingOverlay()
                     addButton.isEnabled = true
                     addButton.setText(R.string.ui_retry)
@@ -418,6 +422,11 @@ class AddListActivity : FullScreenActivity() {
     private fun importWithProgress(name: String, url: String, m3u8: Boolean = false) {
         val edit = editSource
         importing = true
+        // Phase breadcrumb (v1.0.5): a report from here on is an
+        // import report. Reset to "add-list" in handleImportProgress
+        // (Done-non-exact / Failed); a successful import navigates
+        // to Live TV, whose resume sets "live-tv".
+        ErrorReporter.setPhase("importing")
         showLoadingOverlay(getString(R.string.ui_loading_list))
         addButton.isEnabled = false
         // Profile created for THIS submit only: if the import fails
@@ -428,7 +437,13 @@ class AddListActivity : FullScreenActivity() {
             handleImportProgress(p, name, edit, url, onFailed = {
                 createdProfileId?.let { id ->
                     lifecycleScope.launch(Dispatchers.IO) {
-                        AppDatabase.get(this@AddListActivity).profileDao().delete(id)
+                        try {
+                            AppDatabase.get(this@AddListActivity).profileDao().delete(id)
+                        } catch (_: Exception) {
+                            // Best-effort cleanup: a failed delete must
+                            // never crash the add screen — the startup
+                            // orphan sweep removes the profile instead.
+                        }
                     }
                 }
             }) { importFinished(it) }
@@ -446,17 +461,26 @@ class AddListActivity : FullScreenActivity() {
             } else {
                 // New list: the profile is created first — the
                 // 20-profile limit is enforced here, at creation.
+                // Defence in depth (v1.0.5): create() already converts
+                // failures to Result, but a throw here must still land
+                // on the Failed path — never escape the launch uncaught
+                // and kill the app while the user creates a profile.
                 val sourceType = if (m3u8) SourceType.M3U8_URL else SourceType.M3U_URL
-                val profile = ProfileRepository(db)
-                    .create(name, sourceType, url)
-                    .getOrElse {
-                        onProgress(
-                            SourceImporter.ImportProgress.Failed(
-                                it.message ?: "profiles"
-                            )
+                val createResult = try {
+                    ProfileRepository(db).create(name, sourceType, url)
+                } catch (_: Throwable) {
+                    Result.failure<ProfileEntity>(
+                        IllegalStateException(ProfileRepository.CREATE_FAILED_MESSAGE)
+                    )
+                }
+                val profile = createResult.getOrElse {
+                    onProgress(
+                        SourceImporter.ImportProgress.Failed(
+                            it.message ?: "profiles"
                         )
-                        return@launch
-                    }
+                    )
+                    return@launch
+                }
                 createdProfileId = profile.id
                 if (m3u8) SourceImporter.importM3u8Url(profile.id, url, db, onProgress)
                 else SourceImporter.importM3uUrl(profile.id, url, db, onProgress)
@@ -467,6 +491,7 @@ class AddListActivity : FullScreenActivity() {
     private fun importLocal(name: String, uri: Uri) {
         val edit = editSource
         importing = true
+        ErrorReporter.setPhase("importing")
         showLoadingOverlay(getString(R.string.ui_loading_list))
         addButton.isEnabled = false
         // Same rule as importWithProgress: a failed import must not
@@ -476,7 +501,13 @@ class AddListActivity : FullScreenActivity() {
             handleImportProgress(p, name, edit, uri.toString(), onFailed = {
                 createdProfileId?.let { id ->
                     lifecycleScope.launch(Dispatchers.IO) {
-                        AppDatabase.get(this@AddListActivity).profileDao().delete(id)
+                        try {
+                            AppDatabase.get(this@AddListActivity).profileDao().delete(id)
+                        } catch (_: Exception) {
+                            // Best-effort cleanup: a failed delete must
+                            // never crash the add screen — the startup
+                            // orphan sweep removes the profile instead.
+                        }
                     }
                 }
             }) { importFinished(it) }
@@ -490,16 +521,24 @@ class AddListActivity : FullScreenActivity() {
             } else {
                 // New list: create the profile first with the name
                 // the user typed (no more "Fichier local").
-                val profile = ProfileRepository(db)
-                    .create(name, SourceType.M3U_FILE, uri.toString())
-                    .getOrElse {
-                        onProgress(
-                            SourceImporter.ImportProgress.Failed(
-                                it.message ?: "profiles"
-                            )
+                // Defence in depth (v1.0.5): see importWithProgress —
+                // a throw here lands on the Failed path, never escapes.
+                val createResult = try {
+                    ProfileRepository(db)
+                        .create(name, SourceType.M3U_FILE, uri.toString())
+                } catch (_: Throwable) {
+                    Result.failure<ProfileEntity>(
+                        IllegalStateException(ProfileRepository.CREATE_FAILED_MESSAGE)
+                    )
+                }
+                val profile = createResult.getOrElse {
+                    onProgress(
+                        SourceImporter.ImportProgress.Failed(
+                            it.message ?: "profiles"
                         )
-                        return@launch
-                    }
+                    )
+                    return@launch
+                }
                 createdProfileId = profile.id
                 SourceImporter.importLocalM3u(
                     profile.id, this@AddListActivity, uri, db, onProgress

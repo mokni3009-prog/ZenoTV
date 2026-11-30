@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.widget.EditText
@@ -16,8 +17,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
 import com.zenotv.app.data.AppDatabase
-import com.zenotv.app.data.ContentKind
 import com.zenotv.app.data.LibraryItemEntity
+import com.zenotv.app.data.PackageKind
 import com.zenotv.app.data.PlaylistSourceEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -31,6 +32,15 @@ import java.util.Locale
  * One tap on a poster opens the detail screen. J = strip ⇄ grid.
  * Long-press on a VOD package = manage sheet (§41, 4 options).
  * First focus: first package. Rail collapsed to 62dp.
+ *
+ * v1.0.5 — paged reads: packages from PackageEntity
+ * ([ContentStore.uiPackages]), posters from a [PagedWindow] of
+ * 200-row pages (never the whole library); the «1 / N» position
+ * and the episode count come from COUNT queries; series are
+ * [SeriesEntity] rows, episodes page per series. «Toutes» (first
+ * row) pages over all enabled profiles. When the database holds
+ * no content at all, the detail panel says so explicitly instead
+ * of staying silently empty (v1.0.4 follow-up).
  */
 class VodActivity : FullScreenActivity() {
 
@@ -44,14 +54,36 @@ class VodActivity : FullScreenActivity() {
     private lateinit var packagesList: RecyclerView
     private lateinit var posterStrip: RecyclerView
 
-    private var allItems: List<LibraryItemEntity> = emptyList()
+    /** Packages of the current kind («Toutes» first). */
+    private var uiPackages: List<ContentStore.UiPackage> = emptyList()
     private var packages: List<String> = emptyList()
+    /** Package names without «Toutes» — manage dialogs must never
+     *  offer to hide / reorder / lock the pseudo-package. */
+    private var realPackageNames: List<String> = emptyList()
     private var filteredPackages: List<String> = emptyList()
-    private var stripItems: List<LibraryItemEntity> = emptyList()
+    /** Sliding window over the selected package (null until loaded). */
+    private var stripWindow: PagedWindow<LibraryItemEntity>? = null
+    private val loadingStripPages = mutableSetOf<Int>()
     private var selectedPackage: String? = null
+    private var selectedUiPackage: ContentStore.UiPackage? = null
     private var selectedItem: LibraryItemEntity? = null
+    /** Absolute position of the selection in the window. */
+    private var selectedPosition: Int = 0
     private var gridMode = false
     private var sourcesById: Map<String, PlaylistSourceEntity> = emptyMap()
+    /** Global empty state: 0 = content exists, 1 = profiles exist
+     *  but none enabled, 2 = enabled profiles but zero rows. */
+    private var globallyEmpty: Boolean = false
+    private var globalEmptyKind: Int = 0
+    /** Recency guard for package loads (see LiveTvActivity):
+     *  only the newest package load may render. */
+    private var packageLoadSeq = 0
+
+    /** Log only the exception TYPE (never the message — it can
+     *  embed SQL or a URL). */
+    private fun logLoadFailure(t: Throwable) {
+        Log.e("Vod", "read failed: ${t.javaClass.simpleName}")
+    }
 
     private val packageAdapter = PackageAdapter(
         emptyList(), null,
@@ -60,9 +92,12 @@ class VodActivity : FullScreenActivity() {
     )
     private val posterAdapter = PosterAdapter(
         emptyList(), null,
-        onClick = { item -> openDetail(item) },
+        onClick = { item, position -> openDetail(item) },
         onLongPress = { item -> openItemMenu(item) }
     )
+
+    private val kind: PackageKind
+        get() = if (isSeries) PackageKind.SERIES else PackageKind.MOVIE
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,6 +118,15 @@ class VodActivity : FullScreenActivity() {
             LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         posterStrip.adapter = posterAdapter
         posterStrip.addItemDecoration(PosterGapDecoration(this, 14))
+        // Prefetch the next page when scrolling near the end of
+        // the loaded window (bind-triggered loads cover the rest).
+        posterStrip.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                val lm = recyclerView.layoutManager as? LinearLayoutManager ?: return
+                val last = lm.findLastVisibleItemPosition()
+                if (last >= 0) ensureStripPage(last / ContentStore.PAGE_SIZE + 1)
+            }
+        })
 
         // Prototype search box carries a 🔍 icon.
         findViewById<EditText>(R.id.searchPackages).hint =
@@ -132,7 +176,18 @@ class VodActivity : FullScreenActivity() {
         if (newIsSeries != isSeries) {
             isSeries = newIsSeries
             selectedPackage = null
+            selectedUiPackage = null
             selectedItem = null
+            selectedPosition = 0
+            // Clear the OLD kind's packages at once: until load()
+            // finishes, no stale Movies row may stay tappable while
+            // the screen already is Séries (and vice versa).
+            uiPackages = emptyList()
+            packages = emptyList()
+            filteredPackages = emptyList()
+            stripWindow = null
+            submitPackages()
+            submitStrip()
             // The poster strip always re-opens in list mode: a grid
             // chosen in Movies must not leak into Séries (v1.0.4).
             gridMode = false
@@ -156,19 +211,89 @@ class VodActivity : FullScreenActivity() {
 
     private fun load() {
         lifecycleScope.launch {
-            sourcesById = withContext(Dispatchers.IO) {
-                ContentStore.enabledSources(this@VodActivity).associateBy { it.id }
+            try {
+                loadNow()
+            } catch (t: Throwable) {
+                // A read failure must never kill the screen or leave
+                // it silently empty; the next onResume retries.
+                logLoadFailure(t)
+                showLoadError()
             }
-            allItems = withContext(Dispatchers.IO) {
-                if (isSeries) ContentStore.series(this@VodActivity)
-                else ContentStore.films(this@VodActivity)
-            }
-            packages = ContentStore.packagesFor(this@VodActivity, allItems)
-            filteredPackages = packages
-            if (selectedPackage !in packages) selectedPackage = packages.firstOrNull()
-            submitPackages()
-            selectedPackage?.let { loadPackage(it, keepSelection = true) }
         }
+    }
+
+    private suspend fun loadNow() {
+    sourcesById = withContext(Dispatchers.IO) {
+        ContentStore.enabledSources(this@VodActivity).associateBy { it.id }
+    }
+        val pkgs = withContext(Dispatchers.IO) {
+            ContentStore.uiPackages(this@VodActivity, kind)
+        }
+        uiPackages = pkgs
+        packages = pkgs.map { it.name }
+        realPackageNames = pkgs.filter { !it.isAll }.map { it.name }
+        filteredPackages = packages
+        val totalAll = withContext(Dispatchers.IO) {
+            ContentStore.countAll(this@VodActivity, kind)
+        }
+        globallyEmpty = totalAll == 0
+        globalEmptyKind = when {
+            sourcesById.isEmpty() -> 1
+            totalAll == 0 -> 2
+            else -> 0
+        }
+        if (selectedPackage !in packages) selectedPackage = packages.firstOrNull()
+        submitPackages()
+        if (globallyEmpty) {
+            // No content at all: say so in the detail panel
+            // (this layout has no empty view) instead of
+            // leaving a silent empty screen.
+            stripWindow = null
+            submitStrip()
+            showGlobalEmpty()
+            return
+        }
+        selectedPackage?.let { loadPackageNow(it, keepSelection = true) }
+    }
+
+    /** Explicit empty state in the detail panel. */
+    private fun showGlobalEmpty() {
+        selectedItem = null
+        val title = findViewById<TextView>(R.id.detailTitle)
+        val meta = findViewById<TextView>(R.id.detailMeta)
+        val synopsis = findViewById<TextView>(R.id.detailSynopsis)
+        val position = findViewById<TextView>(R.id.detailPosition)
+        findViewById<View>(R.id.detailCast).visibility = View.GONE
+        findViewById<View>(R.id.detailDirector).visibility = View.GONE
+        findViewById<View>(R.id.detailRating).visibility = View.GONE
+        findViewById<View>(R.id.detailQuality).visibility = View.GONE
+        findViewById<View>(R.id.detailProfChip).visibility = View.GONE
+        title.text = getString(
+            if (globalEmptyKind == 1) R.string.ui_no_active_profile
+            else R.string.ui_no_content
+        )
+        meta.text = ""
+        position.text = ""
+        synopsis.text = getString(
+            if (globalEmptyKind == 1) R.string.ui_no_active_profile_desc
+            else R.string.ui_error_empty_list
+        )
+        findViewById<TextView>(R.id.detailBackdropIni).text = ""
+    }
+
+    /** Read failure (DB error, not empty data): explicit message
+     *  in the detail panel instead of a crash or a silent empty
+     *  screen. Re-selecting the package or returning to this
+     *  screen retries (load() runs on every onResume). */
+    private fun showLoadError() {
+        stripWindow = null
+        selectedItem = null
+        submitStrip()
+        findViewById<TextView>(R.id.detailTitle).text =
+            getString(R.string.ui_error_incomplete)
+        findViewById<TextView>(R.id.detailMeta).text = ""
+        findViewById<TextView>(R.id.detailSynopsis).text = ""
+        findViewById<TextView>(R.id.detailPosition).text = ""
     }
 
     private fun submitPackages() {
@@ -177,6 +302,44 @@ class VodActivity : FullScreenActivity() {
             ManageStore.lockedPackages(this)
         )
         packageAdapter.submit(filteredPackages, selectedPackage)
+    }
+
+    private fun submitStrip() {
+        val w = stripWindow
+        if (w != null) {
+            posterAdapter.submitPaged(w, selectedItem?.id, ::ensureStripPage)
+        } else {
+            posterAdapter.submit(emptyList(), null)
+        }
+    }
+
+    /** Load one strip page (deduped); rebind its rows when done. */
+    private fun ensureStripPage(page: Int) {
+        val w = stripWindow ?: return
+        if (page < 0 || page * ContentStore.PAGE_SIZE >= w.totalCount) return
+        if (w.isPageLoaded(page)) return
+        if (!loadingStripPages.add(page)) return
+        lifecycleScope.launch {
+            try {
+                val before = w.totalCount
+                val rows = withContext(Dispatchers.IO) { w.loadPage(page) }
+                if (w.totalCount != before) {
+                    posterAdapter.notifyDataSetChanged()
+                } else if (rows.isNotEmpty()) {
+                    posterAdapter.notifyItemRangeChanged(
+                        page * ContentStore.PAGE_SIZE, rows.size
+                    )
+                }
+            } catch (t: Throwable) {
+                // A failed page must not kill the screen: the
+                // placeholder stays and retries on the next bind /
+                // scroll. Page 0 failing means nothing can show.
+                logLoadFailure(t)
+                if (page == 0) showLoadError()
+            } finally {
+                loadingStripPages.remove(page)
+            }
+        }
     }
 
     private fun selectPackage(name: String) {
@@ -190,27 +353,84 @@ class VodActivity : FullScreenActivity() {
     private fun doSelectPackage(name: String) {
         selectedPackage = name
         submitPackages()
-        loadPackage(name, keepSelection = false)
+        lifecycleScope.launch { loadPackageNow(name, keepSelection = false) }
     }
 
-    private fun loadPackage(packageName: String, keepSelection: Boolean) {
-        val items = ContentStore.itemsInPackage(this, allItems, packageName)
-        stripItems = items
-        posterAdapter.submit(stripItems, selectedItem?.id)
-        val keep = if (keepSelection) {
-            stripItems.firstOrNull { it.id == selectedItem?.id }
-        } else null
-        val target = keep ?: stripItems.firstOrNull()
-        if (target != null) selectItem(target) else updateDetailPanel(null)
+    /** Build the window for one package and select its first item
+     *  (or keep the previous selection by position). Suspends.
+     *  Only the newest call may render ([packageLoadSeq]); a build
+     *  failure shows the load-error state instead of crashing or
+     *  leaving a silent empty list. */
+    private suspend fun loadPackageNow(packageName: String, keepSelection: Boolean) {
+        val seq = ++packageLoadSeq
+        selectedPackage = packageName
+        selectedUiPackage = uiPackages.firstOrNull { it.name == packageName }
+        val pkg = selectedUiPackage
+        if (pkg == null) {
+            stripWindow = null
+            submitStrip()
+            updateDetailPanel(null, -1)
+            return
+        }
+        loadingStripPages.clear()
+        val w = try {
+            withContext(Dispatchers.IO) {
+                // VOD never applied the user channel order (v1.0.4) —
+                // only moves / hidden apply here.
+                ContentStore.itemWindow(this@VodActivity, pkg, applyUserOrder = false)
+            }
+        } catch (t: Throwable) {
+            if (seq == packageLoadSeq) {
+                logLoadFailure(t)
+                showLoadError()
+            }
+            return
+        }
+        if (seq != packageLoadSeq) return
+        stripWindow = w
+        if (w.totalCount > 0) {
+            try {
+                withContext(Dispatchers.IO) { w.loadPage(0) }
+            } catch (t: Throwable) {
+                if (seq == packageLoadSeq) {
+                    logLoadFailure(t)
+                    showLoadError()
+                }
+                return
+            }
+            if (seq != packageLoadSeq) return
+        }
+        submitStrip()
+        val target: LibraryItemEntity?
+        val targetPos: Int
+        if (keepSelection && selectedItem != null && w.totalCount > 0) {
+            val pos = selectedPosition.coerceIn(0, w.totalCount - 1)
+            val atPos = withContext(Dispatchers.IO) { w.itemAt(pos) }
+            if (atPos != null && atPos.id == selectedItem?.id) {
+                target = atPos
+                targetPos = pos
+            } else {
+                target = withContext(Dispatchers.IO) { w.itemAt(0) }
+                targetPos = 0
+            }
+        } else {
+            target = if (w.totalCount > 0) {
+                withContext(Dispatchers.IO) { w.itemAt(0) }
+            } else null
+            targetPos = 0
+        }
+        if (seq != packageLoadSeq) return
+        if (target != null) selectItem(target, targetPos) else updateDetailPanel(null, -1)
     }
 
-    private fun selectItem(item: LibraryItemEntity) {
+    private fun selectItem(item: LibraryItemEntity, position: Int = -1) {
         selectedItem = item
-        posterAdapter.submit(stripItems, item.id)
-        updateDetailPanel(item)
+        if (position >= 0) selectedPosition = position
+        posterAdapter.updateSelection(item.id)
+        updateDetailPanel(item, position)
     }
 
-    private fun updateDetailPanel(item: LibraryItemEntity?) {
+    private fun updateDetailPanel(item: LibraryItemEntity?, position: Int) {
         val title = findViewById<TextView>(R.id.detailTitle)
         val meta = findViewById<TextView>(R.id.detailMeta)
         val cast = findViewById<TextView>(R.id.detailCast)
@@ -218,7 +438,7 @@ class VodActivity : FullScreenActivity() {
         val rating = findViewById<TextView>(R.id.detailRating)
         val quality = findViewById<TextView>(R.id.detailQuality)
         val synopsis = findViewById<TextView>(R.id.detailSynopsis)
-        val position = findViewById<TextView>(R.id.detailPosition)
+        val positionView = findViewById<TextView>(R.id.detailPosition)
         val backdrop = findViewById<ImageView>(R.id.detailBackdrop)
         val backdropIni = findViewById<TextView>(R.id.detailBackdropIni)
         val profChip = findViewById<TextView>(R.id.detailProfChip)
@@ -231,15 +451,19 @@ class VodActivity : FullScreenActivity() {
             rating.visibility = View.GONE
             quality.visibility = View.GONE
             synopsis.text = ""
-            position.text = ""
+            positionView.text = ""
             profChip.visibility = View.GONE
             backdropIni.text = ""
             return
         }
         title.text = item.title
         title.isSelected = true
-        val idx = stripItems.indexOfFirst { it.id == item.id }
-        position.text = getString(R.string.ui_position, idx + 1, stripItems.size)
+        // «1 / N» from the window's COUNT total and the absolute
+        // position — never from a loaded list's size.
+        val total = stripWindow?.totalCount ?: 0
+        positionView.text = if (position >= 0 && total > 0) {
+            getString(R.string.ui_position, position + 1, total)
+        } else ""
         // Prototype backdrop: hue art + big serif initials + profile chip.
         val hue = PosterArt.hueFor(item.title, item.category)
         backdrop.setImageDrawable(PosterArt.artDrawable(this, hue, 640, 288))
@@ -270,10 +494,19 @@ class VodActivity : FullScreenActivity() {
         if (genreFromMeta != null) metaParts += genreFromMeta
         if (isSeries) {
             lifecycleScope.launch {
-                val eps = ContentStore.episodesOf(this@VodActivity, item.seriesId ?: item.title)
+                val count = try {
+                    withContext(Dispatchers.IO) {
+                        ContentStore.episodeCount(
+                            this@VodActivity, item.seriesId ?: item.title
+                        )
+                    }
+                } catch (t: Throwable) {
+                    logLoadFailure(t)
+                    return@launch
+                }
                 withContext(Dispatchers.Main) {
                     if (selectedItem?.id == item.id) {
-                        meta.text = (metaParts + getString(R.string.ui_episodes_count, eps.size))
+                        meta.text = (metaParts + getString(R.string.ui_episodes_count, count))
                             .joinToString(" · ")
                     }
                 }
@@ -345,9 +578,20 @@ class VodActivity : FullScreenActivity() {
         val item = selectedItem ?: return
         if (isSeries) {
             lifecycleScope.launch {
-                val eps = ContentStore.episodesOf(
-                    this@VodActivity, item.seriesId ?: item.title
-                )
+                val eps = try {
+                    withContext(Dispatchers.IO) {
+                        ContentStore.episodesOf(
+                            this@VodActivity, item.seriesId ?: item.title
+                        )
+                    }
+                } catch (t: Throwable) {
+                    logLoadFailure(t)
+                    Toast.makeText(
+                        this@VodActivity,
+                        R.string.ui_error_incomplete, Toast.LENGTH_SHORT
+                    ).show()
+                    return@launch
+                }
                 val first = eps.firstOrNull() ?: item
                 openEpisode(first, eps)
             }
@@ -393,7 +637,8 @@ class VodActivity : FullScreenActivity() {
     }
 
     private fun openItemMenu(item: LibraryItemEntity) {
-        selectItem(item)
+        val pos = stripWindow?.cachedPositionOf(item.id) { it.id } ?: -1
+        selectItem(item, pos)
         Dialogs.showContextMenu(
             this, item.title,
             listOf(
@@ -420,13 +665,18 @@ class VodActivity : FullScreenActivity() {
     }
 
     private fun openVodPackageManage(name: String) {
-        ManageDialog(
-            this,
-            ManageDialog.Mode.VodPackage(
-                name, packages,
-                allItems.count { it.category == name }
-            )
-        ) { load() }.show()
+        lifecycleScope.launch {
+            val pkg = uiPackages.firstOrNull { it.name == name }
+            val count = if (pkg != null) withContext(Dispatchers.IO) {
+                ContentStore.countPackageItems(this@VodActivity, pkg)
+            } else 0
+            ManageDialog(
+                this@VodActivity,
+                ManageDialog.Mode.VodPackage(
+                    name, realPackageNames, count
+                )
+            ) { load() }.show()
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -466,7 +716,7 @@ class VodActivity : FullScreenActivity() {
         } else {
             LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         }
-        posterAdapter.submit(stripItems, selectedItem?.id)
+        submitStrip()
     }
 }
 

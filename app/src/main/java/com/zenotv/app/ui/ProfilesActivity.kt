@@ -83,26 +83,65 @@ class ProfilesActivity : FullScreenActivity() {
 
     private fun load() {
         lifecycleScope.launch {
-            val dao = AppDatabase.get(this@ProfilesActivity).libraryDao()
-            sources = withContext(Dispatchers.IO) { dao.sources() }
-            val items = withContext(Dispatchers.IO) { dao.all() }
-            // The prototype card counts CHANNEL packages only (p1 = 7,
-            // not 17 distinct categories across all kinds).
-            val packageCounts = items
-                .filter { it.kind == ContentKind.CHANNEL.name }
-                .groupBy { it.sourceId ?: "" }
-                .mapValues { (_, list) -> list.mapNotNull { it.category }.distinct().size }
-            adapter.submit(sources, packageCounts)
-            countText.text = getString(R.string.ui_profiles_count, sources.size)
-            val atLimit = sources.size >= 20
-            addButton.isEnabled = !atLimit
-            findViewById<TextView>(R.id.limitText).visibility =
-                if (atLimit) View.VISIBLE else View.GONE
-            findViewById<View>(R.id.profilesEmpty).visibility =
-                if (sources.isEmpty()) View.VISIBLE else View.GONE
-            val anyEnabled = sources.any { it.enabled }
-            findViewById<View>(R.id.noActiveBox).visibility =
-                if (sources.isNotEmpty() && !anyEnabled) View.VISIBLE else View.GONE
+            try {
+                val db = AppDatabase.get(this@ProfilesActivity)
+                sources = withContext(Dispatchers.IO) { db.libraryDao().sources() }
+                // CRASH FIX (v1.0.5 — profile-creation crash, coach
+                // 2026-11-30 15:14): this used to call dao.all(),
+                // which materialises the WHOLE library as
+                // LibraryItemEntity rows (one per channel / film /
+                // series / episode) plus a sorted copy — ~150 000
+                // rows on the coach's list. That exhausted the heap
+                // (the same R-01 OOM that killed the v1.0.4 import)
+                // with NO try/catch, so merely OPENING the Profiles
+                // screen killed the app — a profile the import had
+                // just created could never be shown, which looked
+                // like "the profile is never created". The card only
+                // needs the CHANNEL package count per profile, so it
+                // is read as one COUNT(*) per profile (at most 20
+                // queries, scalars only — nothing is ever
+                // materialised, so this load cannot OOM).
+                // Count nuance: the old code counted distinct
+                // package NAMES among channel items (packages
+                // holding at least one channel); the count below
+                // counts all CHANNEL packages of the profile,
+                // including an empty user package ("+ Nouvelle
+                // liste"). Display only; the difference is at most
+                // the user's empty packages.
+                val packageCounts = withContext(Dispatchers.IO) {
+                    val catalog = db.catalogDao()
+                    sources.associate { src ->
+                        src.id to catalog.countPackagesByProfileAndKind(
+                            src.id, ContentKind.CHANNEL.name
+                        )
+                    }
+                }
+                adapter.submit(sources, packageCounts)
+                countText.text = getString(R.string.ui_profiles_count, sources.size)
+                val atLimit = sources.size >= 20
+                addButton.isEnabled = !atLimit
+                findViewById<TextView>(R.id.limitText).visibility =
+                    if (atLimit) View.VISIBLE else View.GONE
+                findViewById<View>(R.id.profilesEmpty).visibility =
+                    if (sources.isEmpty()) View.VISIBLE else View.GONE
+                val anyEnabled = sources.any { it.enabled }
+                findViewById<View>(R.id.noActiveBox).visibility =
+                    if (sources.isNotEmpty() && !anyEnabled) View.VISIBLE else View.GONE
+            } catch (_: Exception) {
+                // A database failure must never kill the Profiles
+                // screen: show the empty state with a clear message
+                // instead of crashing (defence in depth — the counts
+                // above are scalars, so this is a safety net only).
+                adapter.submit(emptyList(), emptyMap())
+                countText.text = getString(R.string.ui_profiles_count, 0)
+                findViewById<View>(R.id.profilesEmpty).visibility = View.VISIBLE
+                findViewById<View>(R.id.noActiveBox).visibility = View.GONE
+                Toast.makeText(
+                    this@ProfilesActivity,
+                    R.string.ui_error_incomplete,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 

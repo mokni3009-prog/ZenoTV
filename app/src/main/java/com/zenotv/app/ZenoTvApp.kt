@@ -168,6 +168,10 @@ class ZenoTvApp : Application() {
             resumedCount++
             isAppForeground = resumedCount > 0
             SessionTracker.onForegrounded(activity.applicationContext, activity)
+            // Phase breadcrumb (v1.0.5): the resumed screen is what
+            // the user was doing when a later report fires. One call,
+            // no I/O, never throws (phaseForActivity guards itself).
+            ErrorReporter.setPhase(ErrorReporter.phaseForActivity(activity))
         }
 
         override fun onActivityPaused(activity: Activity) {
@@ -185,6 +189,8 @@ class ZenoTvApp : Application() {
                 // No visible activity left — backgrounded (rotation
                 // flips this straight back on the next resume).
                 SessionTracker.onBackgrounded(activity.applicationContext)
+                // Phase breadcrumb (v1.0.5): nothing in front.
+                ErrorReporter.setPhase("idle")
             }
         }
 

@@ -190,9 +190,24 @@ object DeviceStorage {
         try {
             val logs = subfolder(context, "Logs").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-            File(logs, "zeno-tv.log").appendText("[$stamp] $tag: $message\n")
-        } catch (e: Exception) {
-            Log.e(TAG, "writeLog failed", e)
+            val file = File(logs, "zeno-tv.log")
+            // v1.0.5 (R-07): the log grew without bound — rotate:
+            // keep the last 512 KB so a crash loop can never fill
+            // the device's storage.
+            if (file.exists() && file.length() > 512 * 1024L) {
+                val bytes = file.readBytes()
+                val keep = bytes.copyOfRange(
+                    (bytes.size - 256 * 1024).coerceAtLeast(0), bytes.size
+                )
+                file.writeBytes(keep)
+            }
+            file.appendText("[$stamp] $tag: $message\n")
+        } catch (e: Throwable) {
+            // v1.0.5: never let the log itself throw (OOM-safe).
+            try {
+                Log.e(TAG, "writeLog failed", e)
+            } catch (_: Throwable) {
+            }
         }
     }
 }

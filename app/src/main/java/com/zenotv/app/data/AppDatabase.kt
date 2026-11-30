@@ -10,6 +10,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.Update
 
 /**
@@ -319,8 +320,38 @@ interface ProfileDao {
     @Query("SELECT COUNT(*) FROM profiles")
     suspend fun count(): Int
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(profile: ProfileEntity)
+    /**
+     * Profiles that never completed an import (R-00B orphan
+     * candidates): the import sets lastImportAt only at the end
+     * of a successful load, so a profile stuck at NULL either
+     * died mid-import or failed before saving anything.
+     */
+    @Query("SELECT * FROM profiles WHERE lastImportAt IS NULL ORDER BY createdAt ASC")
+    suspend fun withNoImport(): List<ProfileEntity>
+
+    /**
+     * Safe upsert (v1.0.5 — R-00A). This MUST never be REPLACE:
+     * `INSERT OR REPLACE` deletes the conflicting profile row
+     * first, and that delete fires `ON DELETE CASCADE` on
+     * packages / channels / movies / series (and episodes via
+     * their series) — it silently wiped the whole just-verified
+     * list every time [LegacyLibraryDao.upsertSource] ran after
+     * a successful edit / re-import, on rename, and on the
+     * enable/disable toggle, while the profile snapshot kept
+     * claiming the loaded counts. INSERT-or-IGNORE + UPDATE
+     * writes the same final row with no delete and no cascade.
+     * Same signature and same callers as before.
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(profile: ProfileEntity): Long
+
+    @Update
+    suspend fun update(profile: ProfileEntity)
+
+    @Transaction
+    suspend fun upsert(profile: ProfileEntity) {
+        if (insert(profile) == -1L) update(profile)
+    }
 
     @Query("UPDATE profiles SET name = :name, updatedAt = :now WHERE id = :id")
     suspend fun rename(id: String, name: String, now: Long = System.currentTimeMillis())
@@ -456,6 +487,39 @@ interface CatalogDao {
     @Query("SELECT * FROM channels WHERE name LIKE '%' || :q || '%' ORDER BY name ASC")
     suspend fun searchChannels(q: String): List<ChannelEntity>
 
+    // -- paged reads (v1.0.5): the UI must never load a whole
+    // profile into memory — one page at a time, same tables and
+    // columns as the unpaged queries above.
+    @Query("SELECT * FROM channels WHERE packageId = :packageId ORDER BY sortOrder ASC LIMIT :limit OFFSET :offset")
+    suspend fun channelsByPackagePaged(packageId: String, limit: Int, offset: Int): List<ChannelEntity>
+
+    @Query("SELECT COUNT(*) FROM channels WHERE packageId = :packageId")
+    suspend fun countChannelsByPackage(packageId: String): Int
+
+    @Query("SELECT * FROM channels WHERE name LIKE '%' || :q || '%' ORDER BY name ASC LIMIT :limit OFFSET :offset")
+    suspend fun searchChannelsPaged(q: String, limit: Int, offset: Int): List<ChannelEntity>
+
+    @Query("SELECT * FROM channels WHERE profileId IN (:profileIds) ORDER BY sortOrder ASC LIMIT :limit OFFSET :offset")
+    suspend fun channelsByProfilesPaged(profileIds: List<String>, limit: Int, offset: Int): List<ChannelEntity>
+
+    // Streaming import (v1.0.5): match ONE batch of incoming
+    // entries against the stored rows by natural key (URL) —
+    // never load the whole profile into matching queues. The
+    // caller chunks [urls] to ≤500 (SQLite's variable limit).
+    @Query("SELECT * FROM channels WHERE profileId = :profileId AND sourceUrl IN (:urls)")
+    suspend fun channelsByProfileAndUrls(profileId: String, urls: List<String>): List<ChannelEntity>
+
+    // Stale sweep (v1.0.5): id-only pages — no entity is ever
+    // materialised for rows that are only being checked for
+    // deletion. The caller collects the stale ids, then deletes
+    // them chunked via [deleteChannelsByIds].
+    @Query("SELECT id FROM channels WHERE profileId = :profileId ORDER BY id ASC LIMIT :limit OFFSET :offset")
+    suspend fun channelIdsByProfilePaged(profileId: String, limit: Int, offset: Int): List<String>
+
+    /** Highest stored channel sortOrder in a package (-1 when empty). */
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM channels WHERE packageId = :packageId")
+    suspend fun maxChannelSortOrder(packageId: String): Int
+
     @Query("SELECT COUNT(*) FROM channels WHERE profileId = :profileId")
     suspend fun countChannelsByProfile(profileId: String): Int
 
@@ -508,6 +572,28 @@ interface CatalogDao {
     )
     suspend fun searchMovies(q: String): List<MovieEntity>
 
+    // -- paged reads (v1.0.5, see channels above) --
+    @Query("SELECT * FROM movies WHERE packageId = :packageId ORDER BY sortOrder ASC LIMIT :limit OFFSET :offset")
+    suspend fun moviesByPackagePaged(packageId: String, limit: Int, offset: Int): List<MovieEntity>
+
+    @Query("SELECT COUNT(*) FROM movies WHERE packageId = :packageId")
+    suspend fun countMoviesByPackage(packageId: String): Int
+
+    @Query("SELECT * FROM movies WHERE profileId IN (:profileIds) ORDER BY sortOrder ASC LIMIT :limit OFFSET :offset")
+    suspend fun moviesByProfilesPaged(profileIds: List<String>, limit: Int, offset: Int): List<MovieEntity>
+
+    // Streaming import (v1.0.5): batched natural-key match, see [channelsByProfileAndUrls].
+    @Query("SELECT * FROM movies WHERE profileId = :profileId AND sourceUrl IN (:urls)")
+    suspend fun moviesByProfileAndUrls(profileId: String, urls: List<String>): List<MovieEntity>
+
+    // Stale sweep (v1.0.5): id-only pages, see [channelIdsByProfilePaged].
+    @Query("SELECT id FROM movies WHERE profileId = :profileId ORDER BY id ASC LIMIT :limit OFFSET :offset")
+    suspend fun movieIdsByProfilePaged(profileId: String, limit: Int, offset: Int): List<String>
+
+    /** Highest stored movie sortOrder in a package (-1 when empty). */
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM movies WHERE packageId = :packageId")
+    suspend fun maxMovieSortOrder(packageId: String): Int
+
     @Query("SELECT COUNT(*) FROM movies WHERE profileId = :profileId")
     suspend fun countMoviesByProfile(profileId: String): Int
 
@@ -530,11 +616,37 @@ interface CatalogDao {
     )
 
     // -- series --
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertSeries(series: SeriesEntity)
+    /**
+     * Safe upserts (v1.0.5 — same R-00A mechanism as profiles):
+     * a series row is the FK parent of its episodes
+     * (`ON DELETE CASCADE`), so `INSERT OR REPLACE` on an
+     * existing series id first deletes the row and with it every
+     * stored episode — the streaming import upserts series rows
+     * in pass 2a and only matches episodes in pass 2b, so a
+     * REPLACE here would make every re-imported episode look
+     * brand-new (new ids, lost resume/history). INSERT-or-IGNORE
+     * + UPDATE writes the same final rows with no delete.
+     * Same signatures and same callers as before.
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSeries(series: SeriesEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertSeriesList(series: List<SeriesEntity>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSeriesList(series: List<SeriesEntity>): List<Long>
+
+    @Transaction
+    suspend fun upsertSeries(series: SeriesEntity) {
+        if (insertSeries(series) == -1L) updateSeries(series)
+    }
+
+    @Transaction
+    suspend fun upsertSeriesList(series: List<SeriesEntity>) {
+        if (series.isEmpty()) return
+        val results = insertSeriesList(series)
+        for (i in series.indices) {
+            if (results.getOrNull(i) == -1L) updateSeries(series[i])
+        }
+    }
 
     @Update
     suspend fun updateSeries(series: SeriesEntity)
@@ -559,6 +671,29 @@ interface CatalogDao {
             "OR synopsis LIKE '%' || :q || '%' ORDER BY title ASC"
     )
     suspend fun searchSeries(q: String): List<SeriesEntity>
+
+    // -- paged reads (v1.0.5, see channels above) --
+    @Query("SELECT * FROM series WHERE packageId = :packageId ORDER BY sortOrder ASC LIMIT :limit OFFSET :offset")
+    suspend fun seriesByPackagePaged(packageId: String, limit: Int, offset: Int): List<SeriesEntity>
+
+    @Query("SELECT COUNT(*) FROM series WHERE packageId = :packageId")
+    suspend fun countSeriesByPackage(packageId: String): Int
+
+    @Query("SELECT * FROM series WHERE profileId IN (:profileIds) ORDER BY sortOrder ASC LIMIT :limit OFFSET :offset")
+    suspend fun seriesByProfilesPaged(profileIds: List<String>, limit: Int, offset: Int): List<SeriesEntity>
+
+    // Streaming import (v1.0.5): batched natural-key match by title
+    // (series are matched by title, as before), see [channelsByProfileAndUrls].
+    @Query("SELECT * FROM series WHERE profileId = :profileId AND title IN (:titles)")
+    suspend fun seriesByProfileAndTitles(profileId: String, titles: List<String>): List<SeriesEntity>
+
+    // Stale sweep (v1.0.5): id-only pages, see [channelIdsByProfilePaged].
+    @Query("SELECT id FROM series WHERE profileId = :profileId ORDER BY id ASC LIMIT :limit OFFSET :offset")
+    suspend fun seriesIdsByProfilePaged(profileId: String, limit: Int, offset: Int): List<String>
+
+    /** Highest stored series sortOrder in a package (-1 when empty). */
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM series WHERE packageId = :packageId")
+    suspend fun maxSeriesSortOrder(packageId: String): Int
 
     @Query("SELECT COUNT(*) FROM series WHERE profileId = :profileId")
     suspend fun countSeriesByProfile(profileId: String): Int
@@ -620,6 +755,22 @@ interface CatalogDao {
         "SELECT * FROM episodes WHERE title LIKE '%' || :q || '%' ORDER BY title ASC"
     )
     suspend fun searchEpisodes(q: String): List<EpisodeEntity>
+
+    // -- paged reads (v1.0.5, see channels above) --
+    @Query("SELECT * FROM episodes WHERE seriesId = :seriesId ORDER BY seasonNumber ASC, episodeNumber ASC LIMIT :limit OFFSET :offset")
+    suspend fun episodesBySeriesPaged(seriesId: String, limit: Int, offset: Int): List<EpisodeEntity>
+
+    @Query("SELECT COUNT(*) FROM episodes WHERE seriesId = :seriesId")
+    suspend fun countEpisodesBySeries(seriesId: String): Int
+
+    // Stale sweep (v1.0.5): id-only pages over the episodes of one
+    // profile (episodes carry no profileId — the join is on their
+    // series). Runs BEFORE stale series rows are deleted.
+    @Query(
+        "SELECT e.id FROM episodes e JOIN series s ON s.id = e.seriesId " +
+            "WHERE s.profileId = :profileId ORDER BY e.id ASC LIMIT :limit OFFSET :offset"
+    )
+    suspend fun episodeIdsByProfilePaged(profileId: String, limit: Int, offset: Int): List<String>
 
     @Query("DELETE FROM episodes WHERE seriesId IN (SELECT id FROM series WHERE profileId = :profileId)")
     suspend fun deleteEpisodesByProfile(profileId: String)

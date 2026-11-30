@@ -2,8 +2,11 @@ package com.zenotv.app.report
 
 import com.zenotv.app.DnsConfig
 import com.zenotv.app.VlcUserAgent
+import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import android.os.Debug
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -81,6 +84,10 @@ object ErrorReporter {
     /** Pending (unsent) reports, one JSON object per line. Private files dir. */
     private const val QUEUE_FILE = "pending-crash-reports.jsonl"
 
+    /** v1.0.5 (R-08): the queue keeps at most the newest 100
+     *  reports; older ones are dropped on enqueue. */
+    private const val MAX_QUEUED_REPORTS = 100
+
     /** Written by the PlaybackService while an item is loaded; deleted
      *  on a clean stop. Present at startup = the previous session ended
      *  while playback was active (crash or kill). Technical context
@@ -117,6 +124,112 @@ object ErrorReporter {
         .build()
 
     private var appVersion = "1.0.0"
+
+    // ------------------------------------------------------------------
+    // Memory snapshot + phase breadcrumb (v1.0.5).
+    //
+    // WHY: OOM reports arrive with NO stack trace — the JVM dies
+    // before one exists. The numbers below ARE the diagnosis for
+    // those reports: heap used vs heap max, native heap, and whether
+    // the system was already in a low-memory state with how much RAM
+    // free. Every report carries them (see [buildPayload]).
+    //
+    // PRIVACY: every value here is a NUMBER or a BOOLEAN — heap sizes
+    // in MiB, a low-memory flag, free/total RAM in MiB. No string
+    // from the user can ever appear in them: no URL, no list name,
+    // no MAC, no subscription, no title, no file name. The snapshot
+    // is a top-level "memory" object, built only from Runtime /
+    // Debug / ActivityManager — it never passes through (and never
+    // needs) the scrubber, because there is nothing to scrub.
+    // The phase is likewise an allow-listed constant only (see
+    // [setPhase]): a caller can never smuggle user text into it.
+    // ------------------------------------------------------------------
+
+    /** Last known phase before a report — what the app was doing
+     *  (importing a list, showing a list screen, playing, idle…).
+     *  Updated from safe, central points only: the activity
+     *  lifecycle ([phaseForActivity], via ZenoTvApp), the import
+     *  entry/exit (AddListActivity), and playback start (below).
+     *  Volatile: written on the main thread, read on the crash /
+     *  report threads. Never throws. */
+    @Volatile
+    private var currentPhase: String = "startup"
+
+    /** The ONLY phase values ever sent. Anything else is ignored —
+     *  a phase can never carry user text, even by a buggy caller. */
+    private val PHASES = setOf(
+        "startup", "splash", "add-list", "importing", "loading-ui",
+        "live-tv", "movies", "series", "favorites", "detail",
+        "playing", "settings", "profiles", "self-test", "idle", "update"
+    )
+
+    /** Record the current phase. Ignores anything not in [PHASES].
+     *  Never throws; safe to call from anywhere, including the
+     *  crash path (it does no I/O and allocates nothing). */
+    fun setPhase(phase: String) {
+        if (phase in PHASES) currentPhase = phase
+    }
+
+    /** Phase for an activity from its class name only (VodActivity
+     *  splits into movies/series via its "mode" intent extra).
+     *  Never throws — any failure falls back to "loading-ui". */
+    fun phaseForActivity(activity: Activity): String = try {
+        when (activity.javaClass.simpleName) {
+            "SplashActivity" -> "splash"
+            "AddListActivity" -> "add-list"
+            "LiveTvActivity" -> "live-tv"
+            "VodActivity" -> if (
+                activity.intent?.getStringExtra("mode") == "series"
+            ) "series" else "movies"
+            "FavoritesActivity" -> "favorites"
+            "DetailActivity" -> "detail"
+            "PlayerActivity", "FullScreenActivity" -> "playing"
+            "SettingsActivity" -> "settings"
+            "ProfilesActivity" -> "profiles"
+            "SelfTestActivity" -> "self-test"
+            else -> "loading-ui"
+        }
+    } catch (_: Exception) {
+        "loading-ui"
+    }
+
+    /** Memory snapshot at report time. All sizes in MiB; -1 means
+     *  "unavailable" (only when no Context was supplied — the
+     *  system-RAM fields need ActivityManager; the heap fields
+     *  never need one). Never throws: every read is guarded, so a
+     *  snapshot failure can never lose the report it annotates.
+     *  Called from [buildPayload] — the single funnel for every
+     *  report type — so crash / prev-session / self-test / engine /
+     *  UI / import reports ALL carry it. */
+    private fun memorySnapshot(context: Context?): JSONObject =
+        JSONObject().apply {
+            val rt = Runtime.getRuntime()
+            val mb = 1024L * 1024L
+            put("maxMemoryMb", rt.maxMemory() / mb)
+            put("totalMemoryMb", rt.totalMemory() / mb)
+            put("freeMemoryMb", rt.freeMemory() / mb)
+            put("usedMemoryMb", (rt.totalMemory() - rt.freeMemory()) / mb)
+            put("nativeHeapAllocatedMb", Debug.getNativeHeapAllocatedSize() / mb)
+            put("nativeHeapSizeMb", Debug.getNativeHeapSize() / mb)
+            var lowMemory = false
+            var availMemMb = -1L
+            var totalMemMb = -1L
+            try {
+                val am = context?.applicationContext
+                    ?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                if (am != null) {
+                    val info = ActivityManager.MemoryInfo()
+                    am.getMemoryInfo(info)
+                    lowMemory = info.lowMemory
+                    availMemMb = info.availMem / mb
+                    totalMemMb = info.totalMem / mb
+                }
+            } catch (_: Exception) {
+            }
+            put("lowMemory", lowMemory)
+            put("availMemMb", availMemMb)
+            put("totalMemMb", totalMemMb)
+        }
 
     fun init(version: String) {
         appVersion = version
@@ -156,14 +269,18 @@ object ErrorReporter {
                     appContext, "crash",
                     "${t.javaClass.simpleName}: ${t.message}\n${t.stackTraceToString()}"
                 )
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+                // v1.0.5: during an OutOfMemoryError the handler's own
+                // allocations throw OutOfMemoryError too — catching
+                // Exception only let the report escape entirely.
             }
             try {
                 if (reportingEnabled()) {
                     val payload = buildPayload(
                         "crash",
                         t.message ?: t.javaClass.simpleName,
-                        t.stackTraceToString()
+                        t.stackTraceToString(),
+                        context = appContext
                     )
                     if (payload != null) {
                         // Synchronous, fsync'd — must complete before
@@ -176,9 +293,14 @@ object ErrorReporter {
                         )
                     }
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+                // v1.0.5: see above — the crash handler must survive
+                // OutOfMemoryError (Throwable, not Exception).
             }
-            previous?.uncaughtException(thread, t)
+            try {
+                previous?.uncaughtException(thread, t)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -186,12 +308,20 @@ object ErrorReporter {
      * Build a report payload. Returns null when the report contains
      * user data that cannot be cleaned — the caller must DROP it.
      * Only generic technical fields are ever put in the payload.
+     * Every payload also carries the [currentPhase] breadcrumb and
+     * the [memorySnapshot] (v1.0.5): both are built here, in this
+     * single funnel, so EVERY report type carries them — crash,
+     * prev-session, self-test, engine, coordination, UI and import
+     * reports alike. Neither field goes through the scrubber (both
+     * are allow-listed constants / numbers by construction — see
+     * the privacy note on [currentPhase]).
      */
     private fun buildPayload(
         type: String,
         message: String,
         stackTrace: String?,
-        extra: Map<String, String> = emptyMap()
+        extra: Map<String, String> = emptyMap(),
+        context: Context? = null
     ): JSONObject? {
         val scrubbed = CrashScrubber.scrubReport(message, stackTrace ?: "", extra)
             ?: return null
@@ -205,6 +335,8 @@ object ErrorReporter {
             put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
             put("android", Build.VERSION.SDK_INT)
             put("ts", System.currentTimeMillis())
+            put("phase", currentPhase)
+            put("memory", memorySnapshot(context))
             val ex = JSONObject()
             cleanExtra.forEach { (k, v) -> ex.put(k, v) }
             put("extra", ex)
@@ -219,7 +351,7 @@ object ErrorReporter {
         extra: Map<String, String> = emptyMap()
     ) {
         if (!reportingEnabled()) return
-        val payload = buildPayload(type, message, stackTrace, extra) ?: run {
+        val payload = buildPayload(type, message, stackTrace, extra, context.applicationContext) ?: run {
             // Rejected: user data survived scrubbing. Keep the fact
             // in the local log only — never send it.
             try {
@@ -482,7 +614,8 @@ object ErrorReporter {
             mapOf(
                 "lastActivity" to lastActivity,
                 "prevSessionAgeSec" to ageSec.toString()
-            )
+            ),
+            context.applicationContext
         ) ?: return
         enqueue(context.applicationContext, payload)
         flushPendingReports(context)
@@ -509,7 +642,17 @@ object ErrorReporter {
                     out.flush()
                     out.fd.sync()
                 }
-            } catch (_: Exception) {
+                // v1.0.5 (R-08): cap the queue at the newest 100
+                // reports — an unreachable endpoint must never let
+                // the file grow without bound.
+                val lines = file.readLines().filter { it.isNotBlank() }
+                if (lines.size > MAX_QUEUED_REPORTS) {
+                    file.writeText(
+                        lines.takeLast(MAX_QUEUED_REPORTS)
+                            .joinToString("\n", postfix = "\n")
+                    )
+                }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -609,8 +752,11 @@ object ErrorReporter {
     /**
      * Called by the PlaybackService while an item is loaded (engine +
      * live/VOD only — never a title or a URL). Deleted on a clean stop.
+     * Also the "playing" phase breadcrumb (v1.0.5): playback has
+     * started, so any report from here on is a playback report.
      */
     fun markPlaybackSessionActive(context: Context, engine: String, isLive: Boolean) {
+        setPhase("playing")
         try {
             markerFile(context).writeText(
                 "engine=$engine;live=$isLive;startedAt=${System.currentTimeMillis()}"

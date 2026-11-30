@@ -83,19 +83,47 @@ class ChannelRowAdapter(
     private var items: List<LibraryItemEntity>,
     private var selectedId: String?,
     var hiddenIds: Set<String> = emptySet(),
-    private val onClick: (LibraryItemEntity) -> Unit,
+    private val onClick: (LibraryItemEntity, Int) -> Unit,
     private val onStar: (LibraryItemEntity) -> Unit,
     private val onLongPress: ((LibraryItemEntity) -> Unit)? = null
 ) : RecyclerView.Adapter<ChannelRowAdapter.Holder>() {
+
+    /** Paged mode (v1.0.5): the adapter's count is the window's
+     *  total; unloaded positions bind as placeholders and ask the
+     *  activity for their page. Null = list mode ([submit]). */
+    private var pagedWindow: PagedWindow<LibraryItemEntity>? = null
+    private var onNeedPage: ((Int) -> Unit)? = null
 
     fun submit(
         list: List<LibraryItemEntity>,
         selected: String?,
         hidden: Set<String>? = null
     ) {
+        pagedWindow = null
+        onNeedPage = null
         items = list
         selectedId = selected
         if (hidden != null) hiddenIds = hidden
+        notifyDataSetChanged()
+    }
+
+    fun submitPaged(
+        window: PagedWindow<LibraryItemEntity>,
+        selected: String?,
+        hidden: Set<String>? = null,
+        onNeedPage: (Int) -> Unit
+    ) {
+        pagedWindow = window
+        this.onNeedPage = onNeedPage
+        items = emptyList()
+        selectedId = selected
+        if (hidden != null) hiddenIds = hidden
+        notifyDataSetChanged()
+    }
+
+    /** Selection change without re-submitting the list. */
+    fun updateSelection(selected: String?) {
+        selectedId = selected
         notifyDataSetChanged()
     }
 
@@ -105,12 +133,44 @@ class ChannelRowAdapter(
         return Holder(view)
     }
 
-    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
-    override fun getItemCount(): Int = items.size
+    override fun onBindViewHolder(holder: Holder, position: Int) {
+        val window = pagedWindow
+        if (window != null) {
+            val item = window.cachedAt(position)
+            if (item == null) {
+                holder.bindPlaceholder()
+                onNeedPage?.invoke(position / ContentStore.PAGE_SIZE)
+            } else {
+                holder.bind(item)
+            }
+            return
+        }
+        holder.bind(items[position])
+    }
+
+    override fun getItemCount(): Int = pagedWindow?.totalCount ?: items.size
 
     inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
         private val name: TextView = view.findViewById(R.id.channelName)
         private val star: ImageButton = view.findViewById(R.id.channelStar)
+
+        /** Unloaded page: a quiet row that keeps its height; the
+         *  page load is already requested by onBindViewHolder. */
+        fun bindPlaceholder() {
+            name.text = "…"
+            name.isSelected = false
+            itemView.background = itemView.context.getDrawable(R.drawable.bg_card)
+            name.setTextColor(UiTheme.textInt)
+            itemView.alpha = 1f
+            star.visibility = View.INVISIBLE
+            star.setOnClickListener(null)
+            itemView.setOnClickListener(null)
+            // A recycled row keeps its previous long-press ring:
+            // clear it, or a hold on a placeholder would open the
+            // manage sheet for a stale channel.
+            itemView.setOnLongClickListener(null)
+            itemView.setOnTouchListener(null)
+        }
 
         fun bind(item: LibraryItemEntity) {
             name.text = item.title
@@ -124,12 +184,13 @@ class ChannelRowAdapter(
                 name.setTextColor(UiTheme.textInt)
             }
             itemView.alpha = if (item.id in hiddenIds) 0.45f else 1f
+            star.visibility = View.VISIBLE
             star.setColorFilter(
                 if (item.favorite) UiTheme.goldInt else UiTheme.muted2Int
             )
             // The star is excluded from long-press (rule 6.1).
             star.setOnClickListener { onStar(item) }
-            itemView.setOnClickListener { onClick(item) }
+            itemView.setOnClickListener { onClick(item, bindingAdapterPosition) }
             // Long-press progress ring (rule 13) around the row.
             LongPressRing.attach(itemView) {
                 onLongPress?.invoke(item)
@@ -142,12 +203,38 @@ class ChannelRowAdapter(
 class PosterAdapter(
     private var items: List<LibraryItemEntity>,
     private var selectedId: String?,
-    private val onClick: (LibraryItemEntity) -> Unit,
+    private val onClick: (LibraryItemEntity, Int) -> Unit,
     private val onLongPress: ((LibraryItemEntity) -> Unit)? = null
 ) : RecyclerView.Adapter<PosterAdapter.Holder>() {
 
+    /** Paged mode (v1.0.5) — same contract as [ChannelRowAdapter]:
+     *  total count from the window, placeholders for unloaded
+     *  positions, page loads requested on bind. */
+    private var pagedWindow: PagedWindow<LibraryItemEntity>? = null
+    private var onNeedPage: ((Int) -> Unit)? = null
+
     fun submit(list: List<LibraryItemEntity>, selected: String?) {
+        pagedWindow = null
+        onNeedPage = null
         items = list
+        selectedId = selected
+        notifyDataSetChanged()
+    }
+
+    fun submitPaged(
+        window: PagedWindow<LibraryItemEntity>,
+        selected: String?,
+        onNeedPage: (Int) -> Unit
+    ) {
+        pagedWindow = window
+        this.onNeedPage = onNeedPage
+        items = emptyList()
+        selectedId = selected
+        notifyDataSetChanged()
+    }
+
+    /** Selection change without re-submitting the list. */
+    fun updateSelection(selected: String?) {
         selectedId = selected
         notifyDataSetChanged()
     }
@@ -158,8 +245,22 @@ class PosterAdapter(
         return Holder(view)
     }
 
-    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
-    override fun getItemCount(): Int = items.size
+    override fun onBindViewHolder(holder: Holder, position: Int) {
+        val window = pagedWindow
+        if (window != null) {
+            val item = window.cachedAt(position)
+            if (item == null) {
+                holder.bindPlaceholder()
+                onNeedPage?.invoke(position / ContentStore.PAGE_SIZE)
+            } else {
+                holder.bind(item)
+            }
+            return
+        }
+        holder.bind(items[position])
+    }
+
+    override fun getItemCount(): Int = pagedWindow?.totalCount ?: items.size
 
     inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
         private val frame: View = view.findViewById(R.id.posterFrame)
@@ -168,6 +269,23 @@ class PosterAdapter(
         private val badge: TextView = view.findViewById(R.id.posterBadge)
         private val progress: View = view.findViewById(R.id.posterProgress)
         private val title: TextView = view.findViewById(R.id.posterTitle)
+
+        /** Unloaded page: an empty poster frame, same size. */
+        fun bindPlaceholder() {
+            title.text = "…"
+            art.setImageDrawable(null)
+            initials.text = ""
+            badge.visibility = View.GONE
+            progress.visibility = View.GONE
+            frame.background = itemView.context.getDrawable(R.drawable.bg_poster)
+            itemView.scaleX = 1f
+            itemView.scaleY = 1f
+            itemView.setOnClickListener(null)
+            // See ChannelRowAdapter.bindPlaceholder: a recycled
+            // row must not keep its previous long-press handler.
+            itemView.setOnLongClickListener(null)
+            itemView.setOnTouchListener(null)
+        }
 
         fun bind(item: LibraryItemEntity) {
             title.text = item.title
@@ -200,7 +318,7 @@ class PosterAdapter(
                 itemView.scaleX = 1f
                 itemView.scaleY = 1f
             }
-            itemView.setOnClickListener { onClick(item) }
+            itemView.setOnClickListener { onClick(item, bindingAdapterPosition) }
             // Long-press progress ring (rule 13) around the poster.
             LongPressRing.attach(itemView) {
                 onLongPress?.invoke(item)

@@ -116,8 +116,34 @@ class SplashActivity : FullScreenActivity() {
         navigated = true
         handler.removeCallbacks(goNext)
         lifecycleScope.launch {
+            // v1.0.5 (R-00B/R-09): sweep orphan profiles left by a
+            // death mid-import BEFORE routing, so a profile with no
+            // rows can never land on an empty Live TV.
+            val db = com.zenotv.app.data.AppDatabase.get(this@SplashActivity)
+            try {
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.zenotv.app.data.SourceImporter.deleteOrphanedProfiles(db)
+                }
+            } catch (_: Throwable) {
+            }
             checkImportDataConsistency()
-            val target = if (ContentStore.hasAnySource(this@SplashActivity)) {
+            // A profile row alone is NOT content (R-00A: the row can
+            // survive while CASCADE wiped its rows): only go to
+            // Live TV when at least one row is really stored.
+            val storedRows = try {
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    var total = 0
+                    for (p in db.profileDao().all()) {
+                        total += db.catalogDao().countChannelsByProfile(p.id)
+                        total += db.catalogDao().countMoviesByProfile(p.id)
+                        total += db.catalogDao().countSeriesByProfile(p.id)
+                    }
+                    total
+                }
+            } catch (_: Throwable) {
+                0
+            }
+            val target = if (storedRows > 0) {
                 LiveTvActivity::class.java
             } else {
                 AddListActivity::class.java

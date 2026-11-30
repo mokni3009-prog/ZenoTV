@@ -39,6 +39,14 @@ class ProfileRepository(private val db: AppDatabase) {
     companion object {
         /** Hard limit (BUILD_SPEC §2): at most 20 profiles. */
         const val MAX_PROFILES = 20
+
+        /** User-facing (French) message when profile creation fails
+         *  for any reason other than the 20-profile limit — shown on
+         *  the add screen, never a raw exception message (raw
+         *  messages can carry SQL). Shared by [create] and its call
+         *  sites in AddListActivity. */
+        const val CREATE_FAILED_MESSAGE =
+            "Échec de la création du profil : veuillez réessayer"
     }
 
     private val profiles get() = db.profileDao()
@@ -72,22 +80,36 @@ class ProfileRepository(private val db: AppDatabase) {
         // Check + insert inside ONE transaction (v1.0.4): two
         // simultaneous creates could otherwise both pass the
         // 20-profile check and push the count to 21.
-        return db.withTransaction {
-            if (profiles.count() >= MAX_PROFILES) {
-                Result.failure(
-                    IllegalStateException("Limite de 20 profils atteinte")
-                )
-            } else {
-                val profile = ProfileEntity(
-                    id = UUID.randomUUID().toString(),
-                    name = name.ifBlank { "Liste" },
-                    sourceType = sourceType.name,
-                    sourceRef = sourceRef,
-                    enabled = true
-                )
-                profiles.upsert(profile)
-                Result.success(profile)
+        //
+        // CRASH FIX (v1.0.5 — profile-creation crash, coach
+        // 2026-11-30 15:14): a Room failure inside this transaction
+        // used to THROW out of create() — and both call sites in
+        // AddListActivity only handled Result.failure, so the
+        // exception escaped the lifecycleScope launch uncaught and
+        // killed the app in the middle of creating a profile. Every
+        // failure is now a Result.failure with a fixed French
+        // message (never a raw exception message); the call sites
+        // show it on the add screen.
+        return try {
+            db.withTransaction {
+                if (profiles.count() >= MAX_PROFILES) {
+                    Result.failure(
+                        IllegalStateException("Limite de 20 profils atteinte")
+                    )
+                } else {
+                    val profile = ProfileEntity(
+                        id = UUID.randomUUID().toString(),
+                        name = name.ifBlank { "Liste" },
+                        sourceType = sourceType.name,
+                        sourceRef = sourceRef,
+                        enabled = true
+                    )
+                    profiles.upsert(profile)
+                    Result.success(profile)
+                }
             }
+        } catch (t: Throwable) {
+            Result.failure(IllegalStateException(CREATE_FAILED_MESSAGE, t))
         }
     }
 

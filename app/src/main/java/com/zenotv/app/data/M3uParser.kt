@@ -105,19 +105,139 @@ object M3uParser {
     /** Streaming parse: reads line by line, reports progress. */
     fun parse(reader: BufferedReader, onProgress: (scanned: Int) -> Unit = {}): ParseResult {
         val entries = mutableListOf<M3uEntry>()
-        var malformed = 0
-        var scanned = 0
-        var mediaPlaylist = false
-        var sawChannelExtinf = false
-        var pending: PendingExtinf? = null
-        // Last #EXTGRP seen: the group of the NEXT #EXTINF only
-        // (some providers put #EXTGRP before #EXTINF, others
-        // between #EXTINF and its URL). It is consumed by that
-        // one entry and never leaks to the entries after it.
-        var lastExtgrp: String? = null
+        val outcome = scanLines(reader, onProgress) { entries += it }
+        return ParseResult(entries, outcome.malformed, outcome.mediaPlaylist)
+    }
 
-        reader.useLines { lines ->
-            for (raw in lines) {
+    /**
+     * Exact counts from one streaming discovery pass ([discover]):
+     * series are DISTINCT series (one per series title + group),
+     * never episode lines; packages are distinct (kind, group).
+     */
+    data class Discovery(
+        val channels: Int,
+        val films: Int,
+        val series: Int,
+        val packages: Int,
+        /** All entry lines: channels + films + individual episodes. */
+        val totalEntries: Int,
+        val malformed: Int,
+        val mediaPlaylist: Boolean = false
+    )
+
+    /**
+     * Phase-1 discovery (v1.0.5): one streaming pass that counts
+     * exactly — channels / films / distinct series / distinct
+     * packages — WITHOUT retaining any entry. The only sets kept
+     * are the distinct series keys and package keys: series keys
+     * are 128-bit MD5 hashes of (series title, group), so even a
+     * 150 000-series list holds ~32 bytes per series, never the
+     * titles themselves. (Two different series sharing one MD5 is
+     * a ~2^-70 event at this scale — exact for every real list.)
+     * The returned [Discovery.totalEntries] is the load phase's
+     * progress total (channels + films + episode lines).
+     */
+    fun discover(reader: BufferedReader, onProgress: (scanned: Int) -> Unit = {}): Discovery {
+        var channels = 0
+        var films = 0
+        var episodeLines = 0
+        val md = java.security.MessageDigest.getInstance("MD5")
+        val seriesKeys = HashSet<Pair<Long, Long>>()
+        val packageKeys = HashSet<String>()
+        val outcome = scanLines(reader, onProgress) { e ->
+            val group = e.group ?: "Sans groupe"
+            packageKeys += when (e.kind) {
+                ContentKind.CHANNEL -> "CHANNEL"
+                ContentKind.FILM -> "MOVIE"
+                else -> "SERIES"
+            } + "\u0001" + group
+            when (e.kind) {
+                ContentKind.CHANNEL -> channels++
+                ContentKind.FILM -> films++
+                ContentKind.SERIES -> {
+                    episodeLines++
+                    md.reset()
+                    md.update((e.seriesTitle ?: e.title).toByteArray(Charsets.UTF_8))
+                    md.update(1)
+                    md.update(group.toByteArray(Charsets.UTF_8))
+                    val d = md.digest()
+                    var hi = 0L
+                    var lo = 0L
+                    for (i in 0 until 8) hi = (hi shl 8) or (d[i].toLong() and 0xFFL)
+                    for (i in 8 until 16) lo = (lo shl 8) or (d[i].toLong() and 0xFFL)
+                    seriesKeys += hi to lo
+                }
+                else -> Unit
+            }
+        }
+        return Discovery(
+            channels = channels, films = films, series = seriesKeys.size,
+            packages = packageKeys.size,
+            totalEntries = channels + films + episodeLines,
+            malformed = outcome.malformed, mediaPlaylist = outcome.mediaPlaylist
+        )
+    }
+
+    /**
+     * Streaming entry pass (v1.0.5): feeds each entry to [onEntry]
+     * as it is read and then drops it — the caller must never
+     * accumulate the entries. The reader is closed by this call.
+     */
+    fun forEachEntry(
+        reader: BufferedReader,
+        onEntry: (M3uEntry) -> Unit,
+        onProgress: (scanned: Int) -> Unit = {}
+    ) {
+        scanLines(reader, onProgress, onEntry)
+    }
+
+    internal class ScanOutcomeBox(var malformed: Int = 0, var mediaPlaylist: Boolean = false)
+
+    /**
+     * Pull-based entry stream (v1.0.5): the same line state
+     * machine as [parse]/[discover], but as a lazy [Sequence] —
+     * the caller pulls one entry at a time and may do suspend
+     * work (database writes) between pulls. Nothing is ever
+     * accumulated: one line in, one entry out. [malformed] and
+     * [mediaPlaylist] are valid once the sequence is exhausted.
+     * The caller owns the reader and must close it (e.g. with
+     * `use`) after the loop.
+     */
+    class EntryStream internal constructor(
+        private val sequence: Sequence<M3uEntry>,
+        private val outcome: ScanOutcomeBox
+    ) : Sequence<M3uEntry> by sequence {
+        /** #EXTINF headers with no playable URL after them. */
+        val malformed: Int get() = outcome.malformed
+        /**
+         * True when the text is a single HLS *media* playlist —
+         * see [ParseResult.mediaPlaylist].
+         */
+        val mediaPlaylist: Boolean get() = outcome.mediaPlaylist
+    }
+
+    /**
+     * Streaming entry source for the importer: each pull reads
+     * the next entry from the reader, nothing is retained.
+     */
+    fun streamEntries(
+        reader: BufferedReader,
+        onProgress: (scanned: Int) -> Unit = {}
+    ): EntryStream {
+        val outcome = ScanOutcomeBox()
+        val seq = sequence {
+            var malformed = 0
+            var scanned = 0
+            var mediaPlaylist = false
+            var sawChannelExtinf = false
+            var pending: PendingExtinf? = null
+            // Last #EXTGRP seen: the group of the NEXT #EXTINF only
+            // (some providers put #EXTGRP before #EXTINF, others
+            // between #EXTINF and its URL). It is consumed by that
+            // one entry and never leaks to the entries after it.
+            var lastExtgrp: String? = null
+
+            for (raw in reader.lineSequence()) {
                 val line = raw.trim().removePrefix("\uFEFF")
                 scanned++
                 if (scanned % 200 == 0) onProgress(scanned)
@@ -182,25 +302,50 @@ object M3uParser {
                         if (p != null) {
                             val title = titleFromExtinf(p.line)
                                 .ifEmpty { p.attrs["tvg-name"] ?: "Sans titre" }
-                            entries += toEntry(
-                                title, line, p.attrs["tvg-logo"],
-                                p.attrs["group-title"], p.attrs["tvg-id"]
+                            yield(
+                                toEntry(
+                                    title, line, p.attrs["tvg-logo"],
+                                    p.attrs["group-title"], p.attrs["tvg-id"]
+                                )
                             )
                             pending = null
                         } else if (looksLikeMediaUrl(line)) {
                             val title = titleFromUrl(line)
-                            entries += toEntry(title, line, null, null, null)
+                            yield(toEntry(title, line, null, null, null))
                         }
                     }
                 }
             }
+            if (pending != null) malformed++
+            onProgress(scanned)
+            outcome.malformed = malformed
+            // A media playlist has no channel-like #EXTINF entries at
+            // all: only then may the importer collapse the source to
+            // one channel.
+            outcome.mediaPlaylist = mediaPlaylist && !sawChannelExtinf
         }
-        if (pending != null) malformed++
-        onProgress(scanned)
-        // A media playlist has no channel-like #EXTINF entries at
-        // all: only then may the importer collapse the source to
-        // one channel.
-        return ParseResult(entries, malformed, mediaPlaylist && !sawChannelExtinf)
+        return EntryStream(seq, outcome)
+    }
+
+    private data class ScanOutcome(val malformed: Int, val mediaPlaylist: Boolean)
+
+    /**
+     * The single line state machine behind [parse], [discover]
+     * and [forEachEntry]: identical behaviour for all three —
+     * a list parsed, counted or streamed is the same list.
+     * (Pull-based: [streamEntries] is the implementation; this
+     * is the push-based adapter over it.)
+     */
+    private fun scanLines(
+        reader: BufferedReader,
+        onProgress: (scanned: Int) -> Unit = {},
+        onEntry: (M3uEntry) -> Unit
+    ): ScanOutcome {
+        val stream = streamEntries(reader, onProgress)
+        reader.use {
+            for (e in stream) onEntry(e)
+        }
+        return ScanOutcome(stream.malformed, stream.mediaPlaylist)
     }
 
     private data class PendingExtinf(val attrs: Map<String, String>, val line: String)
