@@ -78,6 +78,9 @@ class VodActivity : FullScreenActivity() {
     /** Recency guard for package loads (see LiveTvActivity):
      *  only the newest package load may render. */
     private var packageLoadSeq = 0
+    /** T10: the global-empty detail panel only shows AFTER the
+     *  first successful load — never before the first read. */
+    private var listsLoaded = false
 
     /** Log only the exception TYPE (never the message — it can
      *  embed SQL or a URL). */
@@ -243,6 +246,8 @@ class VodActivity : FullScreenActivity() {
             else -> 0
         }
         if (selectedPackage !in packages) selectedPackage = packages.firstOrNull()
+        // T10: the data has arrived — the empty panel may now speak.
+        listsLoaded = true
         submitPackages()
         if (globallyEmpty) {
             // No content at all: say so in the detail panel
@@ -258,6 +263,8 @@ class VodActivity : FullScreenActivity() {
 
     /** Explicit empty state in the detail panel. */
     private fun showGlobalEmpty() {
+        // T10: never before the first successful load.
+        if (!listsLoaded) return
         selectedItem = null
         val title = findViewById<TextView>(R.id.detailTitle)
         val meta = findViewById<TextView>(R.id.detailMeta)

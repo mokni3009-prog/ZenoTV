@@ -65,15 +65,16 @@ object Dialogs {
         dialog.show()
     }
 
-    /** Ask for the parental code; runs [onOk] only when it matches. */
+    /** Ask for the parental code; runs [onOk] only when it matches.
+     *  T3: the check is the salted-hash comparison in Prefs — the
+     *  code itself is never read back anywhere. */
     fun requirePin(context: Context, onOk: () -> Unit) {
-        val saved = UiPrefs.parentalCode
-        if (saved.isEmpty()) {
+        if (!com.zenotv.app.Prefs.isParentalCodeSet()) {
             Toast.makeText(context, R.string.ui_manage_no_code, Toast.LENGTH_LONG).show()
             return
         }
         showPinDialog(context) { code ->
-            if (code == saved) onOk()
+            if (com.zenotv.app.Prefs.checkParentalCode(code)) onOk()
             else Toast.makeText(context, R.string.ui_pin_wrong, Toast.LENGTH_SHORT).show()
         }
     }

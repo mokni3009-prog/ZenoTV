@@ -267,10 +267,15 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
         }.getOrNull() ?: return
         val audio = mutableListOf<TrackInfo>()
         val subs = mutableListOf<TrackInfo>()
+        var hasVideo = false
         for (i in 0 until count) {
             val type = runCatching {
                 MPVLib.getPropertyString("track-list/$i/type")
             }.getOrNull() ?: continue
+            // T-07: whether the track list carries a video track
+            // (the no-video path only fires when video exists on
+            // paper but no frame ever arrives).
+            if (type == "video") hasVideo = true
             val id = runCatching {
                 MPVLib.getPropertyInt("track-list/$i/id")
             }.getOrNull() ?: continue
@@ -293,7 +298,7 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
         }
         lastAudioTracks = audio
         lastSubtitleTracks = subs
-        _events.tryEmit(EngineEvent.TracksChanged(audio, subs))
+        _events.tryEmit(EngineEvent.TracksChanged(audio, subs, hasVideo))
     }
 
     private fun applyPendingSpeedVolume() {
@@ -368,11 +373,47 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
             }
             // --- Cache / stability (§16, tech. 9-10): same profile as
             // ExoPlayer/VLC, translated to cache-secs ---
-            val cacheSecs = (bufferProfile.maxBufferMs / 1000).coerceIn(10, 120)
-            MPVLib.setOptionString("cache-secs", cacheSecs.toString())
-            MPVLib.setOptionString("demuxer-max-bytes", "67108864")
-            MPVLib.setOptionString("demuxer-readahead-secs", cacheSecs.toString())
-            MPVLib.setOptionString("network-timeout", "30")
+            // T-21: the mpv budget comes from the RAM tiers in
+            // PlayerBudget (48/128/256 MiB, readahead + cache in
+            // seconds). LIVE: readahead == cache == the live
+            // latency seconds (the tier table still caps the
+            // demuxer bytes).
+            val liveOffsetSecs = (bufferProfile.liveTargetOffsetMs / 1000)
+                .coerceIn(5, 15)
+            val budget = PlayerBudget.mpvBudget(
+                totalMemBytes(), source.isLive, liveOffsetSecs
+            )
+            MPVLib.setOptionString("cache-secs", budget.cacheSecs.toString())
+            MPVLib.setOptionString(
+                "demuxer-max-bytes", budget.demuxerMaxBytes.toString()
+            )
+            MPVLib.setOptionString(
+                "demuxer-readahead-secs", budget.readaheadSecs.toString()
+            )
+            // T-22: pause at the start until the preroll is
+            // cached, then play — no black frame that immediately
+            // rebuffers. (Option names from the study; mpv only
+            // warns on an unknown option, it never crashes.)
+            MPVLib.setOptionString("cache-pause-initial", "yes")
+            MPVLib.setOptionString(
+                "cache-pause-wait",
+                (bufferProfile.forPlaybackMs / 1000).coerceIn(1, 10).toString()
+            )
+            // T-23: reconnect inside the demuxer on a stalled
+            // stream (stream-lavf-o) + a network timeout that
+            // follows the item kind (10 s live / 60 s film).
+            // A TS stream is detected from the URL so the
+            // reconnect parameters apply to it.
+            val isTs = source.uri.lowercase().split("?")[0].endsWith(".ts")
+            if (isTs) {
+                MPVLib.setOptionString(
+                    "stream-lavf-o",
+                    "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5"
+                )
+            }
+            MPVLib.setOptionString(
+                "network-timeout", if (source.isLive) "10" else "60"
+            )
             // --- Audio: pitch-corrected speed, volume up to 200% ---
             MPVLib.setOptionString("audio-pitch-correction", "yes")
             MPVLib.setOptionString("volume-max", "200")
@@ -556,10 +597,35 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
     override fun setBufferProfile(profile: StabilityManager.BufferProfile) {
         bufferProfile = profile
         if (created) {
-            val cacheSecs = (profile.maxBufferMs / 1000).coerceIn(10, 120)
+            // T-21: the live profile change uses the same RAM
+            // tiers as prepare() (readahead == cache == the live
+            // latency seconds for LIVE).
+            val liveOffsetSecs = (profile.liveTargetOffsetMs / 1000).coerceIn(5, 15)
+            val budget = PlayerBudget.mpvBudget(
+                totalMemBytes(), currentSource?.isLive == true, liveOffsetSecs
+            )
             runCatching {
-                MPVLib.setPropertyString("cache-secs", cacheSecs.toString())
+                MPVLib.setPropertyString("cache-secs", budget.cacheSecs.toString())
+                MPVLib.setPropertyString(
+                    "demuxer-max-bytes", budget.demuxerMaxBytes.toString()
+                )
+                MPVLib.setPropertyString(
+                    "demuxer-readahead-secs", budget.readaheadSecs.toString()
+                )
             }
+        }
+    }
+
+    /** Total device RAM in bytes (0 = unknown) — T-21 tiers. */
+    private fun totalMemBytes(): Long {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE)
+                as android.app.ActivityManager
+            val info = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            info.totalMem
+        } catch (_: Throwable) {
+            0L
         }
     }
 

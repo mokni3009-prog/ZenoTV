@@ -111,6 +111,10 @@ class LiveTvActivity : FullScreenActivity() {
      *  keeps the error text instead of the empty text until a
      *  later build succeeds. */
     private var loadError = false
+    /** T10: the empty views only show AFTER the first successful
+     *  load — never before the first read (a null window before
+     *  the first build used to show a false "no channel"). */
+    private var listsLoaded = false
 
     /** Log only the exception TYPE (never the message — it can
      *  embed SQL or a URL). */
@@ -319,6 +323,9 @@ class LiveTvActivity : FullScreenActivity() {
             totalAll == 0 -> 2
             else -> 0
         }
+        // T10: the data has arrived — the empty views may now
+        // speak (both branches below are post-load states).
+        listsLoaded = true
         if (selectedPackage !in packages) selectedPackage = packages.firstOrNull()
         if (globallyEmpty) {
             // Lists exist on paper but hold zero rows (an import
@@ -389,7 +396,7 @@ class LiveTvActivity : FullScreenActivity() {
         )
         packageAdapter.submit(filteredPackages, selectedPackage)
         findViewById<TextView>(R.id.packagesEmpty).visibility =
-            if (filteredPackages.isEmpty()) View.VISIBLE else View.GONE
+            if (listsLoaded && filteredPackages.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun submitChannels() {
@@ -426,7 +433,9 @@ class LiveTvActivity : FullScreenActivity() {
             globallyEmpty -> emptyView.visibility = View.VISIBLE
             else -> {
                 val total = channelWindow?.totalCount ?: 0
-                if (total == 0) {
+                // T10: a null window before the first build must
+                // not show "no channel in this category".
+                if (total == 0 && listsLoaded) {
                     emptyView.text = getString(R.string.ui_no_channel_in_category)
                     emptyView.visibility = View.VISIBLE
                 } else {
@@ -662,14 +671,20 @@ class LiveTvActivity : FullScreenActivity() {
             showNoStream()
             return
         }
-        // Preview playback in the small 16:9 window. Any synchronous
-        // engine failure is caught here as a last net (the controller
-        // already converts it to an error event); it must never kill
-        // the activity.
+        // Preview playback in the small 16:9 window (T-28: the
+        // minimal buffer profile — the first frame arrives fast).
+        // Any synchronous engine failure is caught here as a last
+        // net (the controller already converts it to an error
+        // event); it must never kill the activity.
         setPreviewState(PreviewState.LOADING)
         try {
             ZenoTvApp.controller.attachSurface(previewSurface)
-            ZenoTvApp.controller.play(source)
+            ZenoTvApp.controller.play(source, preview = true)
+            // Neighbour preload for the selected channel (manifest
+            // + first segments) — fast zapping from the preview.
+            val selIndex = (channelWindow?.cachedEntries() ?: emptyList())
+                .indexOfFirst { it.second.id == item.id }
+            if (selIndex >= 0) ZenoTvApp.controller.preloadForSelection(selIndex)
         } catch (t: Throwable) {
             setPreviewState(PreviewState.ERROR)
             try { ZenoTvApp.controller.stop() } catch (_: Throwable) { }

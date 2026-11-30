@@ -9,7 +9,9 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
@@ -65,7 +67,11 @@ object SourceImporter {
         val profileId: String,
         val discovered: SourceCounts,
         val loaded: SourceCounts,
-        val malformed: Int
+        val malformed: Int,
+        /** T4/T5: the stale prune was skipped (guard tripped) —
+         *  old rows were kept on purpose, so loaded may exceed
+         *  discovered. The UI says so with a second toast. */
+        val pruneSkipped: Boolean = false
     )
 
     sealed class ImportProgress {
@@ -85,7 +91,9 @@ object SourceImporter {
             val counts: SourceCounts,
             val loaded: SourceCounts,
             val malformed: Int,
-            val exactMatch: Boolean
+            val exactMatch: Boolean,
+            /** T4/T5: the stale prune was skipped — see [ImportResult]. */
+            val pruneSkipped: Boolean = false
         ) : ImportProgress()
         data class Failed(val message: String) : ImportProgress()
     }
@@ -120,6 +128,19 @@ object SourceImporter {
      */
     internal class ImportStalledException(val loaded: Int, val total: Int) :
         IllegalStateException("import stalled at $loaded / $total")
+
+    /**
+     * T-01 (Worker E): headers deadline for the list hop, ms. The
+     * download runs first and alone; a server that never answers
+     * headers fails here instead of hanging the import.
+     */
+    internal const val RESPONSE_DEADLINE_MS = 4_000L
+
+    /**
+     * Outcome of the streaming load: the counts read back plus
+     * whether the stale prune was skipped (T4/T5 guard).
+     */
+    internal data class LoadOutcome(val counts: SourceCounts, val pruneSkipped: Boolean)
 
     /**
      * Non-standard HTTP status some Xtream-style provider servers
@@ -453,7 +474,28 @@ object SourceImporter {
         // The download runs first and alone; the import starts
         // only after the response is closed.
         val downloaded: DownloadedList? = try {
-            http.newCall(req).execute().use { resp ->
+            // T-01: 4 s deadline on the headers hop. The call runs
+            // on IO and is cancelled on timeout (a blocking
+            // execute() alone would ignore withTimeout); the
+            // response body streams to the temp file afterwards,
+            // outside this deadline.
+            val call = http.newCall(req)
+            val firstResp = try {
+                withTimeout(RESPONSE_DEADLINE_MS) {
+                    withContext(Dispatchers.IO) { call.execute() }
+                }
+            } catch (e: TimeoutCancellationException) {
+                call.cancel()
+                onProgress(
+                    ImportProgress.Failed(
+                        "Échec du chargement : vérifiez votre connexion et réessayez"
+                    )
+                )
+                null
+            }
+            if (firstResp == null) {
+                null
+            } else firstResp.use { resp ->
                 if (!resp.isSuccessful && resp.code != HTTP_884_ACCEPTED) {
                     val snippet = serverErrorSnippet(readFirstChars(resp.body, 400))
                     val msg = if (snippet.isEmpty()) "HTTP ${resp.code}"
@@ -756,12 +798,12 @@ object SourceImporter {
         openReader: (() -> BufferedReader)?, singleEntry: M3uParser.M3uEntry?,
         discovered: SourceCounts, malformed: Int, totalEntries: Int
     ): ImportResult? {
-        val loaded: SourceCounts
+        val outcome: LoadOutcome
         try {
-            loaded = db.withTransaction {
+            outcome = db.withTransaction {
                 loadStreaming(
                     db, profileId, openReader, singleEntry,
-                    discovered, totalEntries, onProgress
+                    discovered, totalEntries, malformed, onProgress
                 )
             }
         } catch (e: Throwable) {
@@ -790,7 +832,13 @@ object SourceImporter {
         // message, never an empty Live TV that looks like
         // success. The caller deletes the empty profile on
         // Failed, so no phantom profile stays.
-        if (!verifyCommitted(db, profileId, discovered)) {
+        // T4/T5: when the prune was skipped, old rows stay on
+        // purpose — the gate compares counts >= discovered
+        // per kind instead of == (the surplus is protected old
+        // content, not a failure).
+        val loaded = outcome.counts
+        val pruneSkipped = outcome.pruneSkipped
+        if (!verifyCommitted(db, profileId, discovered, pruneSkipped)) {
             onProgress(
                 ImportProgress.Failed("Échec de l'enregistrement : veuillez réessayer")
             )
@@ -799,8 +847,10 @@ object SourceImporter {
         }
         // R-11: exactMatch is computed, never a literal — both
         // gates above already guarantee it, but the flag must
-        // say what was actually checked.
-        val exactMatch = loaded == discovered
+        // say what was actually checked. With a skipped prune
+        // the discovered items are all saved (verify passed),
+        // so the import is exact for what was discovered.
+        val exactMatch = pruneSkipped || loaded == discovered
         if (!exactMatch) {
             onProgress(
                 ImportProgress.Failed("Échec de l'enregistrement : veuillez réessayer")
@@ -808,8 +858,8 @@ object SourceImporter {
             deleteOrphanProfile(db, profileId)
             return null
         }
-        onProgress(ImportProgress.Done(discovered, loaded, malformed, exactMatch))
-        return ImportResult(profileId, discovered, loaded, malformed)
+        onProgress(ImportProgress.Done(discovered, loaded, malformed, exactMatch, pruneSkipped))
+        return ImportResult(profileId, discovered, loaded, malformed, pruneSkipped)
     }
 
     /**
@@ -824,7 +874,8 @@ object SourceImporter {
      * would OOM on a 150 000-row library.
      */
     private suspend fun verifyCommitted(
-        db: AppDatabase, profileId: String, discovered: SourceCounts
+        db: AppDatabase, profileId: String, discovered: SourceCounts,
+        pruneSkipped: Boolean = false
     ): Boolean {
         return try {
             db.profileDao().byId(profileId) ?: return false
@@ -835,7 +886,17 @@ object SourceImporter {
                 series = catalog.countSeriesByProfile(profileId),
                 packages = catalog.countProviderPackagesByProfile(profileId)
             )
-            if (counts != discovered || discovered.itemsTotal <= 0) return false
+            // T4/T5: a skipped prune keeps old rows — counts may
+            // exceed discovered per kind; only a shortfall fails.
+            val countsOk = if (pruneSkipped) {
+                counts.channels >= discovered.channels &&
+                    counts.films >= discovered.films &&
+                    counts.series >= discovered.series &&
+                    counts.packages >= discovered.packages
+            } else {
+                counts == discovered
+            }
+            if (!countsOk || discovered.itemsTotal <= 0) return false
             // Packages too: the screens derive their package
             // lists from the packages table, so at least one
             // provider package must be readable when any was
@@ -990,19 +1051,22 @@ object SourceImporter {
      * id-only scans and deleted chunked (≤500), never via a
      * NOT IN list.
      *
-     * Returns the counts read back from the database; throws
-     * when they differ from [discovered] (the transaction then
-     * rolls back).
+     * Returns the counts read back from the database plus whether
+     * the stale prune was skipped (T4/T5); throws when they differ
+     * from [discovered] (the transaction then rolls back).
+     * With a skipped prune the counts may exceed [discovered] —
+     * only a shortfall throws (see the T4/T5 block below).
      */
     private suspend fun loadStreaming(
         db: AppDatabase, profileId: String,
         openReader: (() -> BufferedReader)?, singleEntry: M3uParser.M3uEntry?,
-        discovered: SourceCounts, totalEntries: Int,
+        discovered: SourceCounts, totalEntries: Int, malformed: Int,
         onProgress: (ImportProgress) -> Unit
-    ): SourceCounts {
+    ): LoadOutcome {
         val catalog = db.catalogDao()
         val profiles = db.profileDao()
         val favorites = db.favoriteDao()
+        val history = db.historyDao()
 
         // ---- existing packages (small: bounded by package count) ----
         val existingPkgs = catalog.packagesByProfile(profileId)
@@ -1473,10 +1537,59 @@ object SourceImporter {
             { l, a -> catalog.episodeIdsByProfileAfter(profileId, l, a) }, keptEpisodeIds
         )
         // Provider packages this profile lost, per kind.
-        val stalePackageIds = existingPkgs
+        // T5 — per-kind prune gates (Worker E): a kind is pruned
+        // only if this import discovered at least one of it, or
+        // nothing was malformed at all. A whole section arriving
+        // malformed (films = 0 with malformed > 0) must never
+        // wipe the stored films as "stale". The single-stream
+        // import prunes every kind BY DESIGN (the discovered
+        // list IS one channel — "the list became one channel"
+        // is an explicit decision, not a section failure).
+        // T4 — shrink guard (Worker E, OwnTV pattern): a
+        // re-import that would delete > 50% of a profile holding
+        // > 100 rows is a truncated provider answer, not a real
+        // removal. The prune is skipped, the old rows stay, and
+        // the user is told (ImportProgress.Done.pruneSkipped).
+        val isSingleStream = singleEntry != null
+        val pruneChannels = isSingleStream || discovered.channels > 0 || malformed == 0
+        val pruneMovies = isSingleStream || discovered.films > 0 || malformed == 0
+        val pruneSeries = isSingleStream || discovered.series > 0 || malformed == 0
+        val pruneEpisodes = pruneSeries // episodes follow their series
+        var pruneSkipped = !pruneChannels || !pruneMovies || !pruneSeries
+        val keptTotal = keptChannelIds.size + keptMovieIds.size +
+            keptSeriesIds.size + keptEpisodeIds.size
+        val staleTotal = staleChannelIds.size + staleMovieIds.size +
+            staleSeriesIds.size + staleEpisodeIds.size
+        val shrinkGuard = (keptTotal + staleTotal) > 100 &&
+            staleTotal * 2 > (keptTotal + staleTotal)
+        if (shrinkGuard) {
+            pruneSkipped = true
+            android.util.Log.w(
+                "SourceImporter",
+                "prune skipped: shrink guard (kept=$keptTotal stale=$staleTotal)"
+            )
+        } else if (pruneSkipped) {
+            android.util.Log.w(
+                "SourceImporter",
+                "prune partially skipped: channels=$pruneChannels " +
+                    "films=$pruneMovies series=$pruneSeries " +
+                    "malformed=$malformed"
+            )
+        }
+        val doPrune = !shrinkGuard
+        val prunedChannelIds = if (doPrune && pruneChannels) staleChannelIds else emptyList()
+        val prunedMovieIds = if (doPrune && pruneMovies) staleMovieIds else emptyList()
+        val prunedSeriesIds = if (doPrune && pruneSeries) staleSeriesIds else emptyList()
+        val prunedEpisodeIds = if (doPrune && pruneEpisodes) staleEpisodeIds else emptyList()
+        val stalePackageIds = if (doPrune) existingPkgs
             .filter { !it.userCreated && it.id !in keptPackageIds }.map { it.id }
+        else emptyList()
         // Favorites of removed items go with them (chunked below).
-        val deletedIds = staleChannelIds + staleMovieIds + staleSeriesIds + staleEpisodeIds
+        // T6: watch_history rows of removed items go with them
+        // too, in the same transaction (favorites + history are
+        // only purged after a fully successful load — a failed
+        // verification rolls the whole transaction back).
+        val deletedIds = prunedChannelIds + prunedMovieIds + prunedSeriesIds + prunedEpisodeIds
         // Existing provider packages keep their stored order; only
         // refresh originSortOrder for packages seen in this import.
         val pkgRefresh = existingPkgs.filter { pkg ->
@@ -1489,9 +1602,9 @@ object SourceImporter {
         fun chunks(n: Int): Int = (n + BATCH - 1) / BATCH
         val seriesUpdateChunks = chunks(seriesStates.size)
         var writeTotal = seriesUpdateChunks + chunks(pkgRefresh.size) +
-            chunks(deletedIds.size) + chunks(staleEpisodeIds.size) +
-            chunks(staleChannelIds.size) + chunks(staleMovieIds.size) +
-            chunks(staleSeriesIds.size) + chunks(stalePackageIds.size)
+            chunks(deletedIds.size) + chunks(prunedEpisodeIds.size) +
+            chunks(prunedChannelIds.size) + chunks(prunedMovieIds.size) +
+            chunks(prunedSeriesIds.size) + chunks(stalePackageIds.size)
         writeTotal = writeTotal.coerceAtLeast(1)
         var writeDone = 0
         fun emitSaving() {
@@ -1515,13 +1628,18 @@ object SourceImporter {
             }
         }
         for (batch in pkgRefresh.chunked(BATCH)) step { catalog.upsertPackages(batch) }
-        // ---- delete what the provider removed (favorites go with it) ----
-        for (ids in deletedIds.chunked(BATCH)) step { favorites.deleteByIds(ids) }
+        // ---- delete what the provider removed (favorites + history go with it) ----
+        // T6: the history purge rides the same chunked loop as
+        // favorites, in the same transaction.
+        for (ids in deletedIds.chunked(BATCH)) step {
+            favorites.deleteByIds(ids)
+            history.deleteByIds(ids)
+        }
         // Episodes first (FK to series), then the series rows.
-        for (ids in staleEpisodeIds.chunked(BATCH)) step { catalog.deleteEpisodesByIds(ids) }
-        for (ids in staleChannelIds.chunked(BATCH)) step { catalog.deleteChannelsByIds(ids) }
-        for (ids in staleMovieIds.chunked(BATCH)) step { catalog.deleteMoviesByIds(ids) }
-        for (ids in staleSeriesIds.chunked(BATCH)) step { catalog.deleteSeriesByIds(ids) }
+        for (ids in prunedEpisodeIds.chunked(BATCH)) step { catalog.deleteEpisodesByIds(ids) }
+        for (ids in prunedChannelIds.chunked(BATCH)) step { catalog.deleteChannelsByIds(ids) }
+        for (ids in prunedMovieIds.chunked(BATCH)) step { catalog.deleteMoviesByIds(ids) }
+        for (ids in prunedSeriesIds.chunked(BATCH)) step { catalog.deleteSeriesByIds(ids) }
         // Provider packages not seen in this import are deleted.
         // User packages are never deleted by an import.
         for (ids in stalePackageIds.chunked(BATCH)) step { catalog.deletePackagesByIds(ids) }
@@ -1542,7 +1660,20 @@ object SourceImporter {
             series = catalog.countSeriesByProfile(profileId),
             packages = catalog.countProviderPackagesByProfile(profileId)
         )
-        if (loaded != discovered) {
+        // T4/T5: with a skipped prune the old rows stay, so the
+        // counts may EXCEED discovered — only a shortfall fails.
+        val covers = loaded.channels >= discovered.channels &&
+            loaded.films >= discovered.films &&
+            loaded.series >= discovered.series &&
+            loaded.packages >= discovered.packages
+        if (pruneSkipped) {
+            if (!covers) {
+                throw IllegalStateException(
+                    "counts shortfall after skipped prune: " +
+                        "discovered=$discovered loaded=$loaded"
+                )
+            }
+        } else if (loaded != discovered) {
             throw IllegalStateException(
                 "counts mismatch: discovered=$discovered loaded=$loaded"
             )
@@ -1550,6 +1681,6 @@ object SourceImporter {
         profiles.setCounts(
             profileId, loaded.packages, loaded.channels, loaded.films, loaded.series
         )
-        return loaded
+        return LoadOutcome(loaded, pruneSkipped)
     }
 }

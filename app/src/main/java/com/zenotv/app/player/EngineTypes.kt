@@ -16,6 +16,9 @@ enum class PlaybackError {
     CORRUPT_FILE,       // damaged file — switch to VLC
     DRM,                // unbreakable protection — stop and explain
     ENGINE_CRASH,       // engine died/froze — switch immediately + log
+    /** T-26: the decoder pool is exhausted (no free decoder) —
+     *  terminal with an explicit message, never a blind retry. */
+    DECODER_EXHAUSTED,
     UNKNOWN             // switch once, then honest message
 }
 
@@ -83,10 +86,31 @@ sealed class EngineState {
 sealed class EngineEvent {
     data class Position(val positionMs: Long, val durationMs: Long) : EngineEvent()
     data class Buffered(val bufferedMs: Long) : EngineEvent()
-    data class TracksChanged(val audio: List<TrackInfo>, val subtitles: List<TrackInfo>) : EngineEvent()
+    /** T-07: [hasVideo] = the track list carries a video track
+     *  (an audio-only stream never triggers the no-video path). */
+    data class TracksChanged(
+        val audio: List<TrackInfo>,
+        val subtitles: List<TrackInfo>,
+        val hasVideo: Boolean = false
+    ) : EngineEvent()
     data class VideoSize(val width: Int, val height: Int) : EngineEvent()
     data class Stalled(val stalledMs: Long) : EngineEvent()
-    data class Error(val error: PlaybackError, val message: String) : EngineEvent()
+    data class Error(
+        val error: PlaybackError,
+        val message: String,
+        /** T-02/T-03: HTTP status when the engine exposed it. */
+        val httpStatus: Int? = null,
+        /** T-02: Retry-After in seconds, when the server sent one. */
+        val retryAfterSec: Long? = null
+    ) : EngineEvent()
+    /** T-08: segments refused (401/403) after a loaded manifest. */
+    object SegmentsRefused : EngineEvent()
+    /** T-09: rebuffer flapping (12 rebuffers in 6 s, < 3 s progress). */
+    object FlapDetected : EngineEvent()
+    /** T-10: the preroll target is unreachable. */
+    object PrerollUnreachable : EngineEvent()
+    /** T-29: one ResponseDeadline miss (T-01, headers hop). */
+    object DeadlineMiss : EngineEvent()
 }
 
 /** The single snapshot the Controller keeps (plan §4 rule 7).
@@ -131,6 +155,12 @@ interface IPlayerEngine {
      *  the same profile, translated per engine. Default no-op so engines
      *  that do not need it keep working. */
     fun setBufferProfile(profile: StabilityManager.BufferProfile) {}
+    /** T-13: bytes pulled since prepare (-1 = this engine cannot
+     *  count them — VLC/mpv). The coordinator diagnoses a slow
+     *  connection from these two numbers. */
+    fun bytesPulledSincePrepare(): Long = -1L
+    /** T-13: average bitrate since prepare, bps (-1 = unknown). */
+    fun avgBpsSincePrepare(): Long = -1L
     fun currentPositionMs(): Long
     fun durationMs(): Long
     fun bufferedMs(): Long

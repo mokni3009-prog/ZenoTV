@@ -230,20 +230,59 @@ class StabilityManager(private val context: Context) {
      * 120 s buffer the device cannot afford. All three engines get
      * the scaled profile through PlayerController.setBufferProfile.
      */
-    private val lowRamScale: Float by lazy {
+    private val totalMemBytes: Long by lazy {
         try {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE)
                 as android.app.ActivityManager
             val info = android.app.ActivityManager.MemoryInfo()
             am.getMemoryInfo(info)
-            if (info.totalMem > 0 && info.totalMem < 2L * 1024 * 1024 * 1024) 0.5f else 1f
+            info.totalMem
         } catch (_: Throwable) {
-            1f
+            0L
         }
+    }
+
+    /** Total device RAM in bytes (0 = unknown). T-21 tiers read it. */
+    fun totalMemBytes(): Long = totalMemBytes
+
+    private val lowRamScale: Float by lazy {
+        if (totalMemBytes > 0 && totalMemBytes < 2L * 1024 * 1024 * 1024) 0.5f else 1f
+    }
+
+    /** T-21 / preload gate: true on a low-RAM device (< 2 GB). */
+    fun isLowRam(): Boolean = lowRamScale < 1f
+
+    /** T-21: set by the controller's onTrimMemory hook when the
+     *  system reports TRIM_MEMORY_RUNNING_CRITICAL — the next
+     *  buffer profile shrinks to the 24 MiB floor until the next
+     *  prepare rebuilds the normal profile. */
+    @Volatile
+    private var criticalMemoryPressure = false
+
+    fun onTrimMemoryCritical() {
+        criticalMemoryPressure = true
+    }
+
+    fun clearMemoryPressure() {
+        criticalMemoryPressure = false
     }
 
     fun bufferProfile(): BufferProfile {
         val base = PROFILES[_networkClass.value] ?: PROFILES.getValue(NetworkClass.FAST)
+        if (criticalMemoryPressure) {
+            // T-21 emergency shrink: 24 MiB worth of buffer — the
+            // smallest profile that still plays — until the next
+            // prepare (which clears the pressure, see
+            // PlayerController.startEngine).
+            return base.copy(
+                minBufferMs = minOf(base.minBufferMs, 8_000),
+                maxBufferMs = 24_000,
+                forPlaybackMs = minOf(base.forPlaybackMs, 2_000),
+                forPlaybackAfterRebufferMs = minOf(
+                    base.forPlaybackAfterRebufferMs, 3_000
+                )
+            )
+        }
         if (lowRamScale >= 1f) return base
         return base.copy(
             maxBufferMs = (base.maxBufferMs * lowRamScale).toInt().coerceAtLeast(15_000)

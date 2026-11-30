@@ -183,6 +183,10 @@
     <string name="error_play">Lecture impossible</string>
     <string name="single_engine_failure">Lecture impossible</string>
     <string name="error_network">Problème de réseau — nouvelle tentative…</string>
+    <!-- T-13: bandwidth diagnosis at failure (80 KB pulled, < 1.5 Mbps, no HTTP error). -->
+    <string name="error_slow_connection">Connexion lente — veuillez réessayer</string>
+    <!-- T-26: all decoders busy / exhausted. -->
+    <string name="error_decoder_busy">Décodeurs occupés — fermez les autres vidéos et réessayez</string>
 
     <!-- Splash promises -->
     <string name="promise_free">Gratuit pour toujours</string>
@@ -269,6 +273,8 @@
     <string name="import_stalled">Le chargement semble bloqué à %1$d / %2$d. Veuillez réessayer.</string>
     <string name="import_stalled_unknown">Le chargement semble bloqué. Veuillez réessayer.</string>
     <string name="import_done">Chargé : %1$d chaîne(s) · %2$d film(s) · %3$d série(s)</string>
+    <!-- T4/T5: the prune was skipped, old rows were kept on purpose. -->
+    <string name="import_prune_skipped">Liste incomplète du serveur : les anciennes chaînes ont été conservées</string>
     <string name="import_mismatch">Attention : compteurs différents — %1$d découvert(s), %2$d chargé(s)</string>
     <string name="import_malformed">%1$d ligne(s) sans URL ignorée(s)</string>
     <string name="import_failed">Échec de l\'import : %1$s</string>

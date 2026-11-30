@@ -123,12 +123,14 @@ class SettingsActivity : FullScreenActivity() {
                 Toast.makeText(this, R.string.ui_manage_no_code, Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
-            UiPrefs.parentalCode = code
+            // T3: the code is stored salted+hashed in Prefs — the
+            // plain code never reaches storage (nor any log).
+            Prefs.setParentalCode(code)
             Toast.makeText(this, R.string.ui_pin_set, Toast.LENGTH_SHORT).show()
             refreshParentalStatus()
         }
         parentalSwitch.setOnCheckedChangeListener { _, checked ->
-            if (checked && UiPrefs.parentalCode.isEmpty()) {
+            if (checked && !Prefs.isParentalCodeSet()) {
                 parentalSwitch.isChecked = false
                 Toast.makeText(this, R.string.ui_manage_no_code, Toast.LENGTH_LONG).show()
             } else {
@@ -225,7 +227,7 @@ class SettingsActivity : FullScreenActivity() {
 
     private fun refreshParentalStatus() {
         findViewById<TextView>(R.id.parentalStatus).setText(
-            if (UiPrefs.parentalCode.isEmpty()) R.string.ui_parental_no_code
+            if (!Prefs.isParentalCodeSet()) R.string.ui_parental_no_code
             else R.string.ui_parental_code_set
         )
     }

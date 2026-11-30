@@ -547,6 +547,16 @@ class AddListActivity : FullScreenActivity() {
     }
 
     private fun importWithProgress(name: String, url: String, m3u8: Boolean = false) {
+        // T9 (documented decision): URL lists are NOT probed
+        // before the profile is created (R-00B stays). A probe
+        // would prove nothing — the provider answers 884
+        // intermittently (one 200 with a real list, then 884 +
+        // empty body most of the time) — and a probe doubles the
+        // requests on a server that protects itself from repeats
+        // (v1.0.4 rule: exactly one request per import). The real
+        // verification for URLs is the discovery itself (full
+        // parse before any write — T5) + orphan deletion on
+        // failure. Local files ARE checked first (importLocal).
         val edit = editSource
         importing = true
         // Phase breadcrumb (v1.0.5): a report from here on is an
@@ -648,6 +658,41 @@ class AddListActivity : FullScreenActivity() {
             } else {
                 // New list: create the profile first with the name
                 // the user typed (no more "Fichier local").
+                // T9: verify the local file is readable BEFORE
+                // creating the profile row — a dead file must not
+                // leave an empty profile behind. (URL lists keep
+                // R-00B instead — see importWithProgress: a probe
+                // before creation is unreliable, the provider
+                // answers 884 intermittently, and would double
+                // the requests on a server that bans repeats.)
+                val readable = withContext(Dispatchers.IO) {
+                    try {
+                        if (uri.scheme == "file") {
+                            java.io.FileInputStream(
+                                java.io.File(uri.path ?: "")
+                            ).close()
+                        } else {
+                            contentResolver.openInputStream(uri)?.close()
+                                ?: throw java.io.IOException("open failed")
+                        }
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                if (!readable) {
+                    importing = false
+                    importJob = null
+                    stopImportWatchdog()
+                    hideLoadingOverlay()
+                    addButton.isEnabled = true
+                    errorText.visibility = View.VISIBLE
+                    errorText.text = getString(
+                        R.string.ui_error_import,
+                        "Impossible de lire le fichier"
+                    )
+                    return@launch
+                }
                 // Defence in depth (v1.0.5): see importWithProgress —
                 // a throw here lands on the Failed path, never escapes.
                 val createResult = try {
@@ -699,6 +744,16 @@ class AddListActivity : FullScreenActivity() {
             ),
             Toast.LENGTH_LONG
         ).show()
+        // T4: when the prune was skipped (truncated provider
+        // answer / malformed section), the old rows were kept on
+        // purpose — say so plainly with a second short toast.
+        if (p.pruneSkipped) {
+            Toast.makeText(
+                this,
+                R.string.import_prune_skipped,
+                Toast.LENGTH_LONG
+            ).show()
+        }
         if (editSource != null) {
             Toast.makeText(this, R.string.ui_profile_updated, Toast.LENGTH_SHORT).show()
             finish()

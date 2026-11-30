@@ -391,9 +391,17 @@ interface ProfileDao {
 @Dao
 interface CatalogDao {
     // -- packages --
+    // WARNING (T12 — Worker E): REPLACE is safe ONLY because this
+    // table has no FK children today. NEVER add a ForeignKey
+    // pointing here without converting this to INSERT OR IGNORE +
+    // @Update first (see R-00A on ProfileDao.upsert / upsertSeries
+    // — REPLACE deletes the row first and the delete fires
+    // ON DELETE CASCADE).
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPackage(pkg: PackageEntity)
 
+    // WARNING (T12 — Worker E): REPLACE is safe ONLY because this
+    // table has no FK children today — see [upsertPackage].
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPackages(pkgs: List<PackageEntity>)
 
@@ -420,10 +428,18 @@ interface CatalogDao {
     )
     suspend fun packagesByProfileAndKind(profileId: String, kind: String): List<PackageEntity>
 
-    /** Merged packages of every enabled profile: visible first, hidden last. */
+    /** Merged packages of every enabled profile: visible first, hidden last.
+     *  T2 (Worker E): a provider package with no items never shows —
+     *  an empty bouquet is a provider-side hole, not a list. User
+     *  packages (`userCreated = 1`, e.g. "+ Nouvelle liste" kept
+     *  empty on purpose) always show. */
     @Query(
         "SELECT p.* FROM packages p JOIN profiles pr ON pr.id = p.profileId " +
             "WHERE pr.enabled = 1 AND p.kind = :kind " +
+            "AND (p.userCreated = 1 OR " +
+            "(:kind = 'CHANNEL' AND EXISTS (SELECT 1 FROM channels c WHERE c.packageId = p.id)) OR " +
+            "(:kind = 'MOVIE' AND EXISTS (SELECT 1 FROM movies m WHERE m.packageId = p.id)) OR " +
+            "(:kind = 'SERIES' AND EXISTS (SELECT 1 FROM series s WHERE s.packageId = p.id))) " +
             "ORDER BY p.hidden ASC, pr.createdAt ASC, p.sortOrder ASC"
     )
     suspend fun mergedPackages(kind: String): List<PackageEntity>
@@ -450,11 +466,22 @@ interface CatalogDao {
     @Query("DELETE FROM packages WHERE profileId = :profileId")
     suspend fun deletePackagesByProfile(profileId: String)
 
+    // T1 (Worker E): NEVER pass a ~150k keep-list to a NOT IN
+    // query — SQLite allows at most 999 variables (API 28) /
+    // 32766. The import path uses chunked *ByIds deletes instead.
+    // The public *NotIn methods below guard the size (<= 500);
+    // the *NotInRaw queries are the unguarded statements and
+    // must only be called through the guard.
     @Query(
         "DELETE FROM packages WHERE profileId = :profileId AND kind = :kind " +
             "AND userCreated = 0 AND id NOT IN (:keepIds)"
     )
-    suspend fun deletePackagesNotIn(profileId: String, kind: String, keepIds: List<String>)
+    suspend fun deletePackagesNotInRaw(profileId: String, kind: String, keepIds: List<String>)
+
+    suspend fun deletePackagesNotIn(profileId: String, kind: String, keepIds: List<String>) {
+        require(keepIds.size <= 500) { "NotIn keep-list too large: ${keepIds.size}" }
+        deletePackagesNotInRaw(profileId, kind, keepIds)
+    }
 
     // Chunked deletes by EXPLICIT ids (v1.0.3): the importer deletes
     // exactly the stale ids it computed (kept ∪ stale == all rows),
@@ -469,9 +496,17 @@ interface CatalogDao {
     suspend fun deletePackagesByIds(ids: List<String>)
 
     // -- channels --
+    // WARNING (T12 — Worker E): REPLACE is safe ONLY because this
+    // table has no FK children today. NEVER add a ForeignKey
+    // pointing here without converting this to INSERT OR IGNORE +
+    // @Update first (see R-00A on ProfileDao.upsert / upsertSeries
+    // — REPLACE deletes the row first and the delete fires
+    // ON DELETE CASCADE).
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChannel(channel: ChannelEntity)
 
+    // WARNING (T12 — Worker E): REPLACE is safe ONLY because this
+    // table has no FK children today — see [upsertChannel].
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChannels(channels: List<ChannelEntity>)
 
@@ -549,7 +584,13 @@ interface CatalogDao {
     suspend fun deleteChannelsByProfile(profileId: String)
 
     @Query("DELETE FROM channels WHERE profileId = :profileId AND id NOT IN (:keepIds)")
-    suspend fun deleteChannelsNotIn(profileId: String, keepIds: List<String>)
+    suspend fun deleteChannelsNotInRaw(profileId: String, keepIds: List<String>)
+
+    /** T1 guard: keep-list capped at 500 (see [deletePackagesNotIn]). */
+    suspend fun deleteChannelsNotIn(profileId: String, keepIds: List<String>) {
+        require(keepIds.size <= 500) { "NotIn keep-list too large: ${keepIds.size}" }
+        deleteChannelsNotInRaw(profileId, keepIds)
+    }
 
     @Query("DELETE FROM channels WHERE id IN (:ids)")
     suspend fun deleteChannelsByIds(ids: List<String>)
@@ -564,9 +605,17 @@ interface CatalogDao {
     suspend fun markChannelPlayed(id: String, now: Long = System.currentTimeMillis())
 
     // -- movies --
+    // WARNING (T12 — Worker E): REPLACE is safe ONLY because this
+    // table has no FK children today. NEVER add a ForeignKey
+    // pointing here without converting this to INSERT OR IGNORE +
+    // @Update first (see R-00A on ProfileDao.upsert / upsertSeries
+    // — REPLACE deletes the row first and the delete fires
+    // ON DELETE CASCADE).
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMovie(movie: MovieEntity)
 
+    // WARNING (T12 — Worker E): REPLACE is safe ONLY because this
+    // table has no FK children today — see [upsertMovie].
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMovies(movies: List<MovieEntity>)
 
@@ -627,7 +676,13 @@ interface CatalogDao {
     suspend fun deleteMoviesByProfile(profileId: String)
 
     @Query("DELETE FROM movies WHERE profileId = :profileId AND id NOT IN (:keepIds)")
-    suspend fun deleteMoviesNotIn(profileId: String, keepIds: List<String>)
+    suspend fun deleteMoviesNotInRaw(profileId: String, keepIds: List<String>)
+
+    /** T1 guard: keep-list capped at 500 (see [deletePackagesNotIn]). */
+    suspend fun deleteMoviesNotIn(profileId: String, keepIds: List<String>) {
+        require(keepIds.size <= 500) { "NotIn keep-list too large: ${keepIds.size}" }
+        deleteMoviesNotInRaw(profileId, keepIds)
+    }
 
     @Query("DELETE FROM movies WHERE id IN (:ids)")
     suspend fun deleteMoviesByIds(ids: List<String>)
@@ -732,7 +787,13 @@ interface CatalogDao {
     suspend fun deleteSeriesByProfile(profileId: String)
 
     @Query("DELETE FROM series WHERE profileId = :profileId AND id NOT IN (:keepIds)")
-    suspend fun deleteSeriesNotIn(profileId: String, keepIds: List<String>)
+    suspend fun deleteSeriesNotInRaw(profileId: String, keepIds: List<String>)
+
+    /** T1 guard: keep-list capped at 500 (see [deletePackagesNotIn]). */
+    suspend fun deleteSeriesNotIn(profileId: String, keepIds: List<String>) {
+        require(keepIds.size <= 500) { "NotIn keep-list too large: ${keepIds.size}" }
+        deleteSeriesNotInRaw(profileId, keepIds)
+    }
 
     @Query("DELETE FROM series WHERE id IN (:ids)")
     suspend fun deleteSeriesByIds(ids: List<String>)
@@ -747,9 +808,17 @@ interface CatalogDao {
     )
 
     // -- episodes --
+    // WARNING (T12 — Worker E): REPLACE is safe ONLY because this
+    // table has no FK children today. NEVER add a ForeignKey
+    // pointing here without converting this to INSERT OR IGNORE +
+    // @Update first (see R-00A on ProfileDao.upsert / upsertSeries
+    // — REPLACE deletes the row first and the delete fires
+    // ON DELETE CASCADE).
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpisode(episode: EpisodeEntity)
 
+    // WARNING (T12 — Worker E): REPLACE is safe ONLY because this
+    // table has no FK children today — see [upsertEpisode].
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpisodes(episodes: List<EpisodeEntity>)
 
@@ -819,7 +888,13 @@ interface CatalogDao {
     suspend fun deleteEpisodesBySeries(seriesId: String)
 
     @Query("DELETE FROM episodes WHERE seriesId = :seriesId AND id NOT IN (:keepIds)")
-    suspend fun deleteEpisodesNotIn(seriesId: String, keepIds: List<String>)
+    suspend fun deleteEpisodesNotInRaw(seriesId: String, keepIds: List<String>)
+
+    /** T1 guard: keep-list capped at 500 (see [deletePackagesNotIn]). */
+    suspend fun deleteEpisodesNotIn(seriesId: String, keepIds: List<String>) {
+        require(keepIds.size <= 500) { "NotIn keep-list too large: ${keepIds.size}" }
+        deleteEpisodesNotInRaw(seriesId, keepIds)
+    }
 
     @Query("DELETE FROM episodes WHERE id IN (:ids)")
     suspend fun deleteEpisodesByIds(ids: List<String>)
@@ -939,6 +1014,15 @@ interface HistoryDao {
             "OR itemId IN (SELECT id FROM series WHERE profileId = :profileId)"
     )
     suspend fun deleteForProfile(profileId: String)
+
+    /**
+     * T6 (Worker E): delete history rows of the given item ids —
+     * the import's orphan purge for watch_history, next to the
+     * favorites purge. Called chunked (<= 500 ids) from the same
+     * transaction, only after a fully successful load.
+     */
+    @Query("DELETE FROM watch_history WHERE itemId IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 
     @Query("DELETE FROM watch_history")
     suspend fun clear()
@@ -1390,7 +1474,10 @@ class LegacyLibraryDao(
         FavoriteEntity::class, WatchHistoryEntity::class
     ],
     version = 5,
-    exportSchema = false
+    // T7 (Worker E): the schema is exported so migrations are
+    // testable — see app/build.gradle.kts `room.schemaLocation`
+    // and app/schemas/ (generated by the build, committed).
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun profileDao(): ProfileDao
@@ -1406,6 +1493,12 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        // T8 (Worker E — permanent rule, Easy Xtream pattern):
+        // any future Migration that DELETES user data MUST say so
+        // here in the comment — why the wipe is unavoidable, what
+        // is lost, and the alternative offered — before it is
+        // written. A silent wipe is never acceptable ("old lists
+        // are never deleted" — coach's standing rule).
         /**
          * v1.0.6 (T3): per-item request headers. Three plain
          * `ADD COLUMN` statements — no data moves, no deletes,

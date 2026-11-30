@@ -14,6 +14,7 @@ import com.zenotv.app.R
 import com.zenotv.app.data.AppDatabase
 import com.zenotv.app.data.ContentKind
 import com.zenotv.app.data.PlaylistSourceEntity
+import com.zenotv.app.data.ProfileRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,6 +36,9 @@ class ProfilesActivity : FullScreenActivity() {
 
     private var sources: List<PlaylistSourceEntity> = emptyList()
     private var selectedSourceId: String? = null
+    /** T10: the empty states only show AFTER the first successful
+     *  load — never before the first read (no false "empty"). */
+    private var profilesLoaded = false
 
     private val adapter = ProfileAdapter(
         emptyList(), emptyMap(),
@@ -117,21 +121,23 @@ class ProfilesActivity : FullScreenActivity() {
                     }
                 }
                 adapter.submit(sources, packageCounts)
+                profilesLoaded = true
                 countText.text = getString(R.string.ui_profiles_count, sources.size)
                 val atLimit = sources.size >= 20
                 addButton.isEnabled = !atLimit
                 findViewById<TextView>(R.id.limitText).visibility =
                     if (atLimit) View.VISIBLE else View.GONE
                 findViewById<View>(R.id.profilesEmpty).visibility =
-                    if (sources.isEmpty()) View.VISIBLE else View.GONE
+                    if (profilesLoaded && sources.isEmpty()) View.VISIBLE else View.GONE
                 val anyEnabled = sources.any { it.enabled }
                 findViewById<View>(R.id.noActiveBox).visibility =
-                    if (sources.isNotEmpty() && !anyEnabled) View.VISIBLE else View.GONE
+                    if (profilesLoaded && sources.isNotEmpty() && !anyEnabled) View.VISIBLE else View.GONE
             } catch (_: Exception) {
                 // A database failure must never kill the Profiles
                 // screen: show the empty state with a clear message
                 // instead of crashing (defence in depth — the counts
                 // above are scalars, so this is a safety net only).
+                profilesLoaded = true
                 adapter.submit(emptyList(), emptyMap())
                 countText.text = getString(R.string.ui_profiles_count, 0)
                 findViewById<View>(R.id.profilesEmpty).visibility = View.VISIBLE
@@ -177,9 +183,22 @@ class ProfilesActivity : FullScreenActivity() {
 
     private fun deleteSource(source: PlaylistSourceEntity) {
         lifecycleScope.launch(Dispatchers.IO) {
-            val dao = AppDatabase.get(this@ProfilesActivity).libraryDao()
-            dao.deleteBySource(source.id)
-            dao.deleteSource(source.id)
+            // T11 (Worker E): the old path called
+            // libraryDao().deleteBySource() + deleteSource() —
+            // which SKIPPED ProfileRepository.delete()'s
+            // watch_history cleanup (v1.0.4 fix), leaving orphan
+            // history rows on every profile delete from this
+            // screen. One transaction now: favorites + history +
+            // profile (FK cascade for the rest).
+            ProfileRepository(AppDatabase.get(this@ProfilesActivity)).delete(source.id)
+            // T11: the session pointers are in-memory only, but a
+            // deleted profile must not leave a stale current /
+            // previous channel behind — cleared unconditionally
+            // on any profile delete (CH PREV is session history;
+            // losing it on a delete is safe).
+            UiSession.currentChannelId = null
+            UiSession.previousChannelId = null
+            UiSession.currentChannelTitle = null
             withContext(Dispatchers.Main) {
                 Toast.makeText(
                     this@ProfilesActivity,

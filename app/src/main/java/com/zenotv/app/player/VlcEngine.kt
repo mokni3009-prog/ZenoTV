@@ -185,9 +185,18 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
                 TrackInfo(id = "s:${it.id}", language = null, label = it.name ?: "Sub ${it.id}")
             }
         } catch (_: Throwable) { emptyList() }
+        // T-07: whether the track list carries a video track —
+        // the no-video path only fires when video exists on
+        // paper but no frame ever arrives (audio-only streams
+        // never trigger it).
+        val hasVideo = try {
+            (mp.videoTracks ?: emptyArray()).isNotEmpty()
+        } catch (_: Throwable) {
+            false
+        }
         lastAudioTracks = audio
         lastSubtitleTracks = subs
-        _events.tryEmit(EngineEvent.TracksChanged(audio, subs))
+        _events.tryEmit(EngineEvent.TracksChanged(audio, subs, hasVideo))
     }
 
     /**

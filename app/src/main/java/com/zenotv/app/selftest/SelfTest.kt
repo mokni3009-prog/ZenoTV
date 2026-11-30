@@ -39,8 +39,11 @@ import com.zenotv.app.player.IPlayerEngine
 import com.zenotv.app.player.MpvEngine
 import com.zenotv.app.player.PlaySource
 import com.zenotv.app.player.PlaybackError
+import com.zenotv.app.player.PlayerBudget
+import com.zenotv.app.player.ProviderLessons
 import com.zenotv.app.player.StabilityCoordinator
 import com.zenotv.app.player.StabilityManager
+import com.zenotv.app.player.ThroughputTracker
 import com.zenotv.app.player.VlcEngine
 import com.zenotv.app.report.CrashScrubber
 import com.zenotv.app.service.PlaybackService
@@ -76,7 +79,8 @@ import java.util.concurrent.TimeUnit
  * types, list loading (m3u / m3u8 master / local file), max
  * quality, the 16:9 preview, navigation, search + favorites +
  * §41 store, settings + parental code, and the in-app update.
- * Checks 26-34 test ALL app functions the plan requires, not
+ * v1.0.6 adds check 35 (coordinator T-02/03/04/06/21/24/25/30).
+ * Checks 26-35 test ALL app functions the plan requires, not
  * just the first 25.
  *
  * No user data is ever used here: stream probes hit example.com and
@@ -1365,7 +1369,7 @@ object SelfTest {
             val savedLang = Prefs.language
             val savedDns = Prefs.dnsProvider
             val savedReporting = Prefs.errorReporting
-            val savedCode = Prefs.parentalCode
+            val savedCodeRaw = Prefs.snapshotParentalStored()
             try {
                 Prefs.defaultEngine = "vlc"
                 expect(Prefs.defaultEngine == "vlc", "moteur vlc persisté")
@@ -1377,21 +1381,32 @@ object SelfTest {
                 expect(Prefs.dnsProvider == "google", "DNS google persisté")
                 Prefs.errorReporting = !savedReporting
                 expect(Prefs.errorReporting == !savedReporting, "rapports basculés")
-                Prefs.parentalCode = "1234"
+                // T3: salted hash — the stored value is never the
+                // code itself, and two hashes of the same code
+                // differ (random salt) yet both verify.
+                expect(Prefs.setParentalCode("1234"), "code 1234 accepté")
                 expect(Prefs.isParentalCodeSet(), "code 1234 reconnu")
                 expect(Prefs.checkParentalCode("1234"), "code 1234 accepté")
                 expect(!Prefs.checkParentalCode("0000"), "code 0000 refusé")
-                Prefs.parentalCode = "12"
-                expect(!Prefs.isParentalCodeSet(), "code 12 refusé (trop court)")
-                Prefs.parentalCode = ""
+                expect(Prefs.snapshotParentalStored().contains(":"), "code stocké haché (sel:hash)")
+                expect(!Prefs.setParentalCode("12"), "code 12 refusé (trop court)")
+                expect(Prefs.isParentalCodeSet(), "code 1234 toujours là après refus")
+                expect(Prefs.setParentalCode(""), "code effacé")
                 expect(!Prefs.isParentalCodeSet(), "code vide refusé")
                 expect(!Prefs.checkParentalCode("1234"), "aucun code -> refus")
+                // Legacy migration: a plain 4-digit value stored
+                // by an old version is hashed in place on read.
+                Prefs.restoreParentalStored("5678")
+                expect(Prefs.isParentalCodeSet(), "ancien code reconnu")
+                expect(Prefs.checkParentalCode("5678"), "ancien code accepté après migration")
+                expect(!Prefs.checkParentalCode("1234"), "ancien code : 1234 refusé")
+                expect(Prefs.snapshotParentalStored().contains(":"), "ancien code migré en haché")
             } finally {
                 Prefs.defaultEngine = savedEngine
                 Prefs.language = savedLang
                 Prefs.dnsProvider = savedDns
                 Prefs.errorReporting = savedReporting
-                Prefs.parentalCode = savedCode
+                Prefs.restoreParentalStored(savedCodeRaw)
             }
             if (failures.isEmpty()) {
                 Check("settings-parental", "Réglages + code parental", Status.PASS, "aller-retour Prefs, code 4 chiffres")
@@ -1424,6 +1439,186 @@ object SelfTest {
             }
         } catch (e: Exception) {
             Check("update-check", "Mise à jour interne", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // --------------------------------------------------------------
+        // 35 — Stability v1.0.6 (Worker E): the coordinator's new
+        // behaviours, driven with fake clocks (no waiting, no
+        // network): the 30 s tune budget, the freeze ladder, the
+        // 429 Retry-After honour + the 458 session wait, the
+        // provider lessons (60 s path / 5 min host), the
+        // throughput smoothing, the RAM buffer tiers, and the
+        // healthy reset. Check 25 (fault injection) still runs
+        // unchanged above — this one only ADDS scenarios.
+        // --------------------------------------------------------------
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            val live = PlaySource(
+                id = "st35", title = "T",
+                uri = "https://example.com/live.m3u8", isLive = true
+            )
+            fun err(
+                c: StabilityCoordinator, error: PlaybackError = PlaybackError.NETWORK,
+                httpStatus: Int? = null, retryAfterSec: Long? = null
+            ): StabilityCoordinator.Action {
+                val a = c.onSignal(
+                    StabilityCoordinator.Signal.EngineError(
+                        error, "x", httpStatus, retryAfterSec
+                    )
+                )
+                return a
+            }
+
+            // T-04: the tune budget (30 s, fake clock) — an error
+            // after the deadline gives up with displayKey
+            // tune_timeout instead of retrying forever.
+            var now = 1_000L
+            val tune = StabilityCoordinator(clock = { now })
+            tune.start(live, EngineId.EXO)
+            now = 1_000L + StabilityCoordinator.TUNE_BUDGET_MS + 1L
+            val expired = err(tune)
+            expect(
+                expired is StabilityCoordinator.Action.GiveUp &&
+                    (expired as StabilityCoordinator.Action.GiveUp)
+                        .displayKey == StabilityCoordinator.DISPLAY_TUNE_TIMEOUT,
+                "budget 30 s dépassé -> give-up tune_timeout"
+            )
+
+            // T-06: the freeze ladder — retry, rebuild, switch.
+            val frz = StabilityCoordinator()
+            frz.start(live, EngineId.EXO)
+            val f1 = frz.onSignal(StabilityCoordinator.Signal.Freeze)
+            expect(f1 is StabilityCoordinator.Action.RetrySameEngine, "freeze 1 -> retry")
+            frz.resolveAction(f1.token)
+            val f2 = frz.onSignal(StabilityCoordinator.Signal.Freeze)
+            expect(
+                f2 is StabilityCoordinator.Action.RebuildDecoderSurface,
+                "freeze 2 -> rebuild"
+            )
+            frz.resolveAction(f2.token)
+            val f3 = frz.onSignal(StabilityCoordinator.Signal.Freeze)
+            expect(f3 is StabilityCoordinator.Action.SwitchEngine, "freeze 3 -> switch")
+
+            // T-02: 429 + Retry-After 30 s -> retry with a 30 s
+            // backoff (the server's delay is honoured).
+            val r429 = StabilityCoordinator()
+            r429.start(live, EngineId.EXO)
+            val a429 = err(r429, httpStatus = 429, retryAfterSec = 30L)
+            expect(
+                a429 is StabilityCoordinator.Action.RetrySameEngine &&
+                    (a429 as StabilityCoordinator.Action.RetrySameEngine)
+                        .backoffMs == 30_000L,
+                "429 + Retry-After 30 -> retry 30 s"
+            )
+
+            // T-03: 458 -> one retry after a 2 s session wait.
+            val r458 = StabilityCoordinator()
+            r458.start(live, EngineId.EXO)
+            val a458 = err(r458, httpStatus = 458)
+            expect(
+                a458 is StabilityCoordinator.Action.RetrySameEngine &&
+                    (a458 as StabilityCoordinator.Action.RetrySameEngine)
+                        .backoffMs == StabilityCoordinator.SESSION_RELEASE_WAIT_MS,
+                "458 -> retry après 2 s"
+            )
+
+            // T-24: provider lessons — path excluded 60 s, host
+            // 5 min (fake clock).
+            var lessonNow = 0L
+            val lessons = ProviderLessons(clock = { lessonNow })
+            val url = "https://cdn.example.com/live/ch1.m3u8"
+            lessons.rememberFailedPath(url)
+            expect(lessons.isExcluded(url), "chemin exclu juste après échec")
+            lessonNow = 61_000L
+            expect(!lessons.isExcluded(url), "chemin libéré après 60 s")
+            lessons.rememberFailedHost(url)
+            expect(lessons.isExcluded(url), "hôte exclu juste après échec")
+            lessonNow = 61_000L + 60_000L
+            expect(lessons.isExcluded(url), "hôte toujours exclu à 2 min")
+            // L'hôte a été mémorisé à 61 000 -> expiré à 361 000.
+            lessonNow = 362_000L
+            expect(!lessons.isExcluded(url), "hôte libéré après 5 min")
+
+            // T-25: throughput smoothing 0.5/0.5 — 1 000 000 bps
+            // then 500 000 bps smooths to exactly 750 000 bps.
+            val tracker = ThroughputTracker()
+            tracker.sample(0L, nowMs = 0L)
+            tracker.sample(125_000L, nowMs = 1_000L)
+            expect(tracker.smoothedBps == 1_000_000.0, "débit lissé 1 000 000 bps")
+            tracker.sample(312_500L, nowMs = 3_000L)
+            // 187 500 bytes in 2 s = 750 000 bps instant, smoothed
+            // 0.5*750k + 0.5*1M = 875 000 bps.
+            expect(tracker.smoothedBps == 875_000.0, "débit lissé 875 000 bps")
+
+            // T-21: RAM tiers — 2 GB -> 48 MiB / 10 s / 30 s,
+            // 8 GB live -> 256 MiB with readahead == cache == 8 s.
+            val low = PlayerBudget.mpvBudget(2L * 1024 * 1024 * 1024, false, 8)
+            expect(
+                low.demuxerMaxBytes == 48L * 1024 * 1024 &&
+                    low.readaheadSecs == 10 && low.cacheSecs == 30,
+                "palier <3 Go: 48 Mio / 10 s / 30 s"
+            )
+            val highLive = PlayerBudget.mpvBudget(
+                8L * 1024 * 1024 * 1024, true, 8
+            )
+            expect(
+                highLive.demuxerMaxBytes == 256L * 1024 * 1024 &&
+                    highLive.readaheadSecs == 8 && highLive.cacheSecs == 8,
+                "live >=6 Go: 256 Mio, readahead == cache == 8 s"
+            )
+            expect(
+                PlayerBudget.exoTargetBufferBytes(256) == 64L * 1024 * 1024,
+                "tampon Exo = heap/4 (64 Mio pour 256 Mo)"
+            )
+            expect(PlayerBudget.exoTargetBufferBytes(0) == 0L, "heap inconnu -> 0")
+
+            // T-30: 60 s of healthy playback resets the retry
+            // budget — three errors, a healthy minute, then an
+            // error retries again instead of switching. (The
+            // healthy clock starts at 1 000: markHealthy treats
+            // 0 as "never marked".)
+            var healthyNow = 1_000L
+            val healthy = StabilityCoordinator(clock = { healthyNow })
+            healthy.start(live, EngineId.EXO)
+            repeat(3) {
+                val a = err(healthy)
+                expect(a is StabilityCoordinator.Action.RetrySameEngine, "retry budget $it")
+                healthy.resolveAction(a.token)
+            }
+            healthy.markHealthy(healthyNow)
+            healthyNow = 62_000L
+            healthy.markHealthy(healthyNow)
+            val afterHealthy = err(healthy)
+            expect(
+                afterHealthy is StabilityCoordinator.Action.RetrySameEngine,
+                "après 60 s saines -> retry de nouveau"
+            )
+
+            // v1.0.6 fix (harness catch): the tune budget ends at
+            // the first frame — reportSuccess() clears it, so an
+            // error an hour later retries instead of giving up
+            // with "tune_timeout".
+            var lateNow = 1_000L
+            val late = StabilityCoordinator(clock = { lateNow })
+            late.start(live, EngineId.EXO)
+            late.reportSuccess()
+            lateNow = 3_600_000L
+            val lateErr = err(late)
+            expect(
+                lateErr is StabilityCoordinator.Action.RetrySameEngine,
+                "après succès, erreur à 1 h -> retry (pas tune_timeout)"
+            )
+
+            if (failures.isEmpty()) {
+                Check("stability-v106", "Stabilité v1.0.6 (T-02/03/04/06/21/24/25/30)", Status.PASS, "budget, ladder, 429/458, leçons, débit, paliers, reset sain")
+            } else {
+                Check("stability-v106", "Stabilité v1.0.6 (T-02/03/04/06/21/24/25/30)", Status.FAIL, failures.joinToString("; "))
+            }
+        } catch (e: Exception) {
+            Check("stability-v106", "Stabilité v1.0.6 (T-02/03/04/06/21/24/25/30)", Status.FAIL, e.message ?: "Erreur")
         }
 
         Result(checks)

@@ -43,6 +43,9 @@ class FavoritesActivity : FullScreenActivity() {
     private var favChannels: List<LibraryItemEntity> = emptyList()
     private var selectedChannel: LibraryItemEntity? = null
     private var openingPlayer = false
+    /** T10: the three empty sections only show AFTER the first
+     *  successful read (their XML defaults are already gone). */
+    private var favLoaded = false
 
     private val channelsAdapter = ChannelRowAdapter(
         emptyList(), null,
@@ -160,6 +163,7 @@ class FavoritesActivity : FullScreenActivity() {
             val series = favs.filter {
                 it.kind == ContentKind.SERIES.name || it.kind == ContentKind.EPISODE.name
             }
+            favLoaded = true
             channelsAdapter.submit(favChannels, selectedChannel?.id)
             filmsAdapter.submit(films)
             seriesAdapter.submit(series)
@@ -168,11 +172,11 @@ class FavoritesActivity : FullScreenActivity() {
             findViewById<TextView>(R.id.favFilmsCount).text = films.size.toString()
             findViewById<TextView>(R.id.favSeriesCount).text = series.size.toString()
             findViewById<View>(R.id.favChannelsEmpty).visibility =
-                if (favChannels.isEmpty()) View.VISIBLE else View.GONE
+                if (favLoaded && favChannels.isEmpty()) View.VISIBLE else View.GONE
             findViewById<View>(R.id.favFilmsEmpty).visibility =
-                if (films.isEmpty()) View.VISIBLE else View.GONE
+                if (favLoaded && films.isEmpty()) View.VISIBLE else View.GONE
             findViewById<View>(R.id.favSeriesEmpty).visibility =
-                if (series.isEmpty()) View.VISIBLE else View.GONE
+                if (favLoaded && series.isEmpty()) View.VISIBLE else View.GONE
             if (selectedChannel?.id !in favChannels.map { it.id }) {
                 selectedChannel = favChannels.firstOrNull()
             }
@@ -219,7 +223,10 @@ class FavoritesActivity : FullScreenActivity() {
         }
         try {
             ZenoTvApp.controller.attachSurface(previewSurface)
-            ZenoTvApp.controller.play(ContentStore.playSourceOf(item, isLive = true))
+            // T-28: a preview plays with the minimal buffer profile.
+            ZenoTvApp.controller.play(
+                ContentStore.playSourceOf(item, isLive = true), preview = true
+            )
         } catch (t: Throwable) {
             try { ZenoTvApp.controller.stop() } catch (_: Throwable) { }
         }

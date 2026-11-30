@@ -194,35 +194,104 @@ object Prefs {
             .putString("eq_bands", v.joinToString(",")).apply()
 
     // --- Parental code (§41) ---
-    /**
-     * The 4-digit parental code, "" = not set. The code STAYS saved
-     * when parental control is disabled, and the same code is used
-     * again when it is re-enabled.
-     */
-    var parentalCode: String
-        get() = str("parental_code", "")
-        set(v) {
-            // Only a blank value or exactly 4 digits is stored.
-            if (v.isEmpty() || (v.length == 4 && v.all { it.isDigit() })) {
-                setStr("parental_code", v)
-            }
-        }
+    // T3 (Worker E — OwnTV pattern, logic only): the code is NEVER
+    // stored in plain text. Stored form is `salt:hash` — a random
+    // 8-byte hex salt + the SHA-256 hex of (salt + code), under the
+    // SAME key `parental_code` (no new key, no Room migration).
+    // A legacy plain 4-digit value is migrated automatically to
+    // the hashed form on first read — the user is never asked to
+    // re-enter the code. The code never appears in any log or
+    // report. The old `var parentalCode` plain-text accessor is
+    // gone on purpose: no reader may ever see the code again.
+    private const val PARENTAL_KEY = "parental_code"
+
+    private fun parentalStored(): String = str(PARENTAL_KEY, "")
 
     var parentalEnabled: Boolean
         get() = bool("parental_enabled", false)
         set(v) = setBool("parental_enabled", v)
 
-    fun isParentalCodeSet(): Boolean = parentalCode.length == 4
+    /**
+     * SelfTest only: snapshot / restore the raw stored value
+     * (hashed `salt:hash` or legacy plain). The code itself can
+     * never be read back, so the test restores the exact stored
+     * string instead of the code.
+     */
+    internal fun snapshotParentalStored(): String = parentalStored()
+    internal fun restoreParentalStored(raw: String) {
+        setStr(PARENTAL_KEY, raw)
+    }
 
-    fun checkParentalCode(code: String): Boolean =
-        isParentalCodeSet() && code == parentalCode
+    /** True when a code is set (hashed form or legacy plain form). */
+    fun isParentalCodeSet(): Boolean {
+        migrateLegacyParentalCode()
+        return parentalStored().isNotEmpty()
+    }
 
-    /** Sets the code; returns false when it is not exactly 4 digits. */
-    fun setParentalCode(code: String): Boolean {
+    /** Constant-time check of [code] against the stored hash. */
+    fun checkParentalCode(code: String): Boolean {
+        migrateLegacyParentalCode()
+        val stored = parentalStored()
+        if (stored.isEmpty()) return false
+        val parts = stored.split(":")
+        if (parts.size != 2) return false
+        val (salt, expectedHex) = parts
+        val actualHex = sha256Hex(salt + code)
+        return java.security.MessageDigest.isEqual(
+            actualHex.toByteArray(Charsets.UTF_8),
+            expectedHex.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    /**
+     * Sets the code; returns false when it is not exactly 4 digits.
+     * An empty string clears the code. `null` leaves it unchanged
+     * (kept for callers that pass "no change").
+     */
+    fun setParentalCode(code: String?): Boolean {
+        if (code == null) return true
+        if (code.isEmpty()) {
+            setStr(PARENTAL_KEY, "")
+            return true
+        }
         if (code.length != 4 || !code.all { it.isDigit() }) return false
-        setStr("parental_code", code)
+        setStr(PARENTAL_KEY, hashParentalCode(code))
         return true
     }
+
+    /** `salt:hash` for a fresh code (random 8-byte hex salt). */
+    internal fun hashParentalCode(code: String): String {
+        val saltBytes = ByteArray(8)
+        java.security.SecureRandom().nextBytes(saltBytes)
+        val salt = saltBytes.joinToString("") { "%02x".format(it) }
+        return "$salt:${sha256Hex(salt + code)}"
+    }
+
+    /** SHA-256 hex of [input] (pure JDK, unit-testable). */
+    internal fun sha256Hex(input: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val bytes = digest.digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Automatic migration of a legacy plain 4-digit value: a
+     * stored value matching `^\d{4}$` (no `:`) is hashed in
+     * place. Runs on every read, so any old install migrates
+     * silently the first time the code is checked.
+     */
+    private fun migrateLegacyParentalCode() {
+        val stored = parentalStored()
+        if (stored.length == 4 && stored.all { it.isDigit() }) {
+            setStr(PARENTAL_KEY, hashParentalCode(stored))
+        }
+    }
+
+    // --- Throughput estimate (T-25, internal only, no UI) ---
+    /** Last smoothed bandwidth estimate, bits per second (0 = none yet). */
+    var savedBandwidthBps: Long
+        get() = prefs.getLong("saved_bandwidth_bps", 0L)
+        set(v) = prefs.edit().putLong("saved_bandwidth_bps", v).apply()
 
     // --- Provider packages (§41) ---
     /** New provider packages stay visible (on by default). */

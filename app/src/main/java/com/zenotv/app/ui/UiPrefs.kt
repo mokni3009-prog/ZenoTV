@@ -56,10 +56,16 @@ object UiPrefs {
             }
         }
 
-    /** Parental code (4 digits). Kept when the lock is disabled. */
+    /**
+     * Parental code — write-only from the UI's point of view (T3):
+     * the getter never returns the code itself, only a marker
+     * ("****" when a code is set, "" when none). Setting stores
+     * the salted hash via [Prefs.setParentalCode]. Kept when the
+     * lock is disabled.
+     */
     var parentalCode: String
-        get() = Prefs.parentalCode
-        set(v) { Prefs.parentalCode = v }
+        get() = if (Prefs.isParentalCodeSet()) "****" else ""
+        set(v) { Prefs.setParentalCode(v) }
 
     var parentalEnabled: Boolean
         get() = Prefs.parentalEnabled
