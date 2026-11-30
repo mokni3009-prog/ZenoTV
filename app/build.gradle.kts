@@ -5,8 +5,13 @@ plugins {
 
 android {
     namespace = "com.zenotv.app"
-    // compileSdk 36 is required by libVLC 3.7.8 (its AAR declares
-    // minCompileSdk 36); targetSdk is 36 (latest, per plan §33).
+    // compileSdk 36 (latest platform in the SDK repository — there is
+    // no android-37 platform yet): core-ktx 1.19.1, OkHttp 5.5.1 and
+    // mediarouter (via Cast 23) declare minCompileSdk 37, so those
+    // three stay pinned to their newest SDK-36-compatible stable
+    // versions (see below); libVLC 3.7.8 needs minCompileSdk 36.
+    // targetSdk is 36 (latest runtime behavior, per plan §33)
+    // and minSdk stays 23.
     compileSdk = 36
 
     defaultConfig {
@@ -92,7 +97,11 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.19.1")
+    // Pinned at 1.18.0: 1.19.x declares minCompileSdk 37 in its AAR
+    // metadata and there is no android-37 platform in the SDK
+    // repository yet (verified 2026-11-30) — 1.18.0 is the newest
+    // stable core-ktx that builds against compileSdk 36.
+    implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.constraintlayout:constraintlayout:2.2.2")
@@ -131,17 +140,26 @@ dependencies {
     ksp("androidx.room:room-compiler:2.8.5")
 
     // OkHttp — M3U/EPG/subtitle downloads, in-app updater, error reports.
-    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    // Pinned at 5.4.0: 5.5.x declares minCompileSdk 37 in its AAR
+    // metadata and there is no android-37 platform in the SDK
+    // repository yet (verified 2026-11-30) — 5.4.0 is the newest
+    // stable OkHttp that builds against compileSdk 36.
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
 
     // DNS-over-HTTPS (plan 12-ج): the selected DNS provider.
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.4.0")
 
     // Media3 OkHttp data source (plan 12-ج + 12-ب): ExoPlayer's HTTP
     // through OkHttp, so it uses the selected DNS + the VLC User-Agent.
     implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
 
     // Chromecast — Cast SDK (sender): cast video to TV, phone stays remote.
-    implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
+    // Pinned at 21.4.0: Cast 22.x/23.x pull a beta mediarouter
+    // (1.8.0-beta01 / 1.9.0-beta01) and 23.x declares minCompileSdk 37
+    // in its AAR metadata; there is no android-37 platform in the SDK
+    // repository yet (verified 2026-11-30). 21.4.0 is the newest Cast
+    // version that builds against compileSdk 36.
+    implementation("com.google.android.gms:play-services-cast-framework:21.4.0")
 
     // SMB — LAN browsing (jcifs-ng): NAS / Windows shares / FTP roots.
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
