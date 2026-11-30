@@ -10,6 +10,7 @@ import com.zenotv.app.data.ChannelEntity
 import com.zenotv.app.data.ContentKind
 import com.zenotv.app.data.EpisodeEntity
 import com.zenotv.app.data.LibraryItemEntity
+import com.zenotv.app.data.M3uParser
 import com.zenotv.app.data.MovieEntity
 import com.zenotv.app.data.PackageEntity
 import com.zenotv.app.data.PackageKind
@@ -120,7 +121,8 @@ object ContentStore {
         category = pkgName, posterUrl = c.logoUrl, posterPath = null, durationMs = 0L,
         year = null, synopsis = null, sourceId = c.profileId, seriesId = null,
         season = null, episode = null, resumePositionMs = 0L, watched = false,
-        favorite = fav, updatedAt = c.updatedAt
+        favorite = fav, updatedAt = c.updatedAt,
+        headers = M3uParser.decodeHeaders(c.headersJson)
     )
 
     private fun movieToLegacy(
@@ -132,7 +134,8 @@ object ContentStore {
         synopsis = m.synopsis, sourceId = m.profileId, seriesId = null,
         season = null, episode = null,
         resumePositionMs = m.resumePositionSec * 1000L, watched = m.markedSeen,
-        favorite = fav, updatedAt = m.updatedAt
+        favorite = fav, updatedAt = m.updatedAt,
+        headers = M3uParser.decodeHeaders(m.headersJson)
     )
 
     private fun seriesToLegacy(
@@ -157,7 +160,8 @@ object ContentStore {
         sourceId = profileId, seriesId = seriesTitle,
         season = e.seasonNumber, episode = e.episodeNumber,
         resumePositionMs = e.resumePositionSec * 1000L, watched = e.markedSeen,
-        favorite = false, updatedAt = e.updatedAt
+        favorite = false, updatedAt = e.updatedAt,
+        headers = M3uParser.decodeHeaders(e.headersJson)
     )
 
     // ------------------------------------------------------------------
@@ -827,6 +831,10 @@ object ContentStore {
     ): PlaySource =
         PlaySource(
             id = item.id, uri = item.uri, title = item.title,
+            // T3: the playlist headers travel with the source —
+            // Exo (default request properties + UA), VLC
+            // (:http-custom-header) and mpv all read them.
+            headers = item.headers,
             isLive = isLive || item.kind == ContentKind.CHANNEL.name,
             seriesId = item.seriesId, season = item.season,
             episodeIndex = item.episode ?: -1,

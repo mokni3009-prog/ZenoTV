@@ -93,6 +93,10 @@ class PlayerController(private val context: Context) {
 
     companion object {
         private const val TAG = "PlayerController"
+        /** T6 (Prysm): a finite duration under 10 h is a VOD,
+         *  however the source was declared. 0 or more means
+         *  live (or unknown). */
+        const val MAX_VOD_DURATION_MS = 10L * 60 * 60 * 1000
     }
 
     /**
@@ -154,6 +158,10 @@ class PlayerController(private val context: Context) {
     }
 
     private var currentSource: PlaySource? = null
+    /** T6: the live-ness after the runtime duration
+     *  correction (see the Position handler) — the value the
+     *  UI shows and [onPlaybackEnded] acts on. */
+    private var effectiveIsLive = false
     private var snapshot = PlaybackSnapshot()
     private var surfaceView: SurfaceView? = null
     private var skip: SkipManager.SkipPoints? = null
@@ -257,6 +265,7 @@ class PlayerController(private val context: Context) {
             EngineRouter.firstEngine(source, mode, EngineId.EXO)
         }
         currentSource = source
+        effectiveIsLive = source.isLive
         snapshot = PlaybackSnapshot(
             positionMs = startPositionMs,
             wasPlaying = true,
@@ -374,9 +383,20 @@ class PlayerController(private val context: Context) {
             eng.events.collect { ev ->
                 when (ev) {
                     is EngineEvent.Position -> {
+                        // T6 — runtime Live/VOD correction (Prysm
+                        // `AdvancedVideoPlayer`): a finite, positive
+                        // duration under 10 h means VOD even when
+                        // the source was declared live (every M3U
+                        // channel is declared live). 0 — or over
+                        // 10 h — stays live.
+                        val live = if (ev.durationMs > 0 &&
+                            ev.durationMs < MAX_VOD_DURATION_MS
+                        ) false else currentSource?.isLive == true
+                        effectiveIsLive = live
                         _uiState.value = _uiState.value.copy(
                             positionMs = ev.positionMs,
-                            durationMs = ev.durationMs
+                            durationMs = ev.durationMs,
+                            isLive = live
                         )
                         checkAutoSkip(ev.positionMs)
                     }
@@ -504,7 +524,7 @@ class PlayerController(private val context: Context) {
                 onRequestNextEpisode?.invoke()
                 _events.tryEmit(UiEvent.RequestNextEpisode)
             }
-        } else if (source?.isLive == true) {
+        } else if (effectiveIsLive) {
             // A clean EOF on a LIVE stream is not the end — the live
             // edge moved (plan §7 tech 42): re-prepare the current
             // engine at the edge, silently. Guarded so an
@@ -952,6 +972,7 @@ class PlayerController(private val context: Context) {
         // The current item is gone (v1.0.4): switchEngine() used to
         // read it after stop() and revive a stopped playback.
         currentSource = null
+        effectiveIsLive = false
         _uiState.value = _uiState.value.copy(engineState = EngineState.Idle)
     }
 

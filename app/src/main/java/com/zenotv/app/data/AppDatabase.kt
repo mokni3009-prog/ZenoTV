@@ -12,6 +12,8 @@ import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * Zeno TV — data model (BUILD_SPEC §2, rule 12-د).
@@ -20,7 +22,7 @@ import androidx.room.Update
  * local m3u file). There is no device-video library, no Xtream, no
  * Stalker, no EPG, no preloaded content.
  *
- * Entities (database version 4 — continues version 3, never reset):
+ * Entities (database version 5 — continues version 4, never reset):
  *  Profile  = one subscription / source (max 20).
  *  Package  = one bouquet (group) of a profile, per kind.
  *  Channel / Movie / Series / Episode = the playable content.
@@ -139,7 +141,11 @@ data class ChannelEntity(
     /** The package the channel came from — back here when a user package is deleted. */
     val originPackageId: String,
     val lastPlayedAt: Long? = null,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** Per-channel request headers (T3) as one flat JSON object
+     *  string (`{"User-Agent":"…"}`) — null when the playlist
+     *  declares none. See [M3uParser.encodeHeaders]. */
+    val headersJson: String? = null
 )
 
 @Entity(
@@ -177,7 +183,10 @@ data class MovieEntity(
     val sortOrder: Int = 0,
     val originSortOrder: Int = 0,
     val originPackageId: String,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** Per-item request headers (T3) as one flat JSON object
+     *  string — null when the playlist declares none. */
+    val headersJson: String? = null
 )
 
 @Entity(
@@ -243,7 +252,10 @@ data class EpisodeEntity(
     val resumePositionSec: Long = 0L,
     val resumePercent: Float = 0f,
     val markedSeen: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** Per-episode request headers (T3) as one flat JSON object
+     *  string — null when the playlist declares none. */
+    val headersJson: String? = null
 )
 
 @Entity(tableName = "favorites", primaryKeys = ["itemType", "itemId"])
@@ -286,7 +298,10 @@ data class LibraryItemEntity(
     val resumePositionMs: Long = 0L,
     val watched: Boolean = false,
     val favorite: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** Per-item request headers (T3) — decoded from the stored
+     *  headersJson by the toLegacy projections. */
+    val headers: Map<String, String> = emptyMap()
 )
 
 /** Old source row (Zeno Player base). A projection of [ProfileEntity]. */
@@ -985,7 +1000,8 @@ class LegacyLibraryDao(
         category = pkgName, posterUrl = c.logoUrl, posterPath = null, durationMs = 0L,
         year = null, synopsis = null, sourceId = c.profileId, seriesId = null,
         season = null, episode = null, resumePositionMs = 0L, watched = false,
-        favorite = fav, updatedAt = c.updatedAt
+        favorite = fav, updatedAt = c.updatedAt,
+        headers = M3uParser.decodeHeaders(c.headersJson)
     )
 
     private fun toLegacy(
@@ -997,7 +1013,8 @@ class LegacyLibraryDao(
         synopsis = m.synopsis, sourceId = m.profileId, seriesId = null,
         season = null, episode = null,
         resumePositionMs = m.resumePositionSec * 1000L, watched = m.markedSeen,
-        favorite = fav, updatedAt = m.updatedAt
+        favorite = fav, updatedAt = m.updatedAt,
+        headers = M3uParser.decodeHeaders(m.headersJson)
     )
 
     private fun toLegacy(
@@ -1022,7 +1039,8 @@ class LegacyLibraryDao(
         sourceId = profileId, seriesId = seriesTitle,
         season = e.seasonNumber, episode = e.episodeNumber,
         resumePositionMs = e.resumePositionSec * 1000L, watched = e.markedSeen,
-        favorite = false, updatedAt = e.updatedAt
+        favorite = false, updatedAt = e.updatedAt,
+        headers = M3uParser.decodeHeaders(e.headersJson)
     )
 
     override suspend fun all(): List<LibraryItemEntity> {
@@ -1371,7 +1389,7 @@ class LegacyLibraryDao(
         MovieEntity::class, SeriesEntity::class, EpisodeEntity::class,
         FavoriteEntity::class, WatchHistoryEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -1388,6 +1406,22 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        /**
+         * v1.0.6 (T3): per-item request headers. Three plain
+         * `ADD COLUMN` statements — no data moves, no deletes,
+         * existing rows get NULL (= no headers, as before).
+         * Explicit, as the no-destructive-migration rule
+         * requires: without this Room would refuse to open the
+         * database instead of wiping the user's lists.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE channels ADD COLUMN headersJson TEXT")
+                db.execSQL("ALTER TABLE movies ADD COLUMN headersJson TEXT")
+                db.execSQL("ALTER TABLE episodes ADD COLUMN headersJson TEXT")
+            }
+        }
+
         fun get(context: android.content.Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: androidx.room.Room.databaseBuilder(
@@ -1402,7 +1436,7 @@ abstract class AppDatabase : RoomDatabase() {
                 // bump MUST ship an explicit Migration; without one
                 // Room fails loudly at open (a build-time signal)
                 // instead of silently deleting the user's data.
-                ).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_4_5).build().also { INSTANCE = it }
             }
         }
     }

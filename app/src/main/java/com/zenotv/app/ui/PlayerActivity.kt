@@ -467,6 +467,10 @@ class PlayerActivity : FullScreenActivity() {
                 }
                 timeCurrent.text = formatTime(state.positionMs)
                 timeTotal.text = formatTime(state.durationMs)
+                // T6: the controller corrects Live/VOD at runtime
+                // from the real duration — reflect it in the
+                // badge and the zap buttons.
+                if (state.isLive != isLive) applyLiveMode(state.isLive)
                 if (state.engineState is EngineState.Ended) saveResume(0L)
                 if (state.engineState is EngineState.Error) {
                     Toast.makeText(
@@ -673,6 +677,26 @@ class PlayerActivity : FullScreenActivity() {
                 ).show()
             }
         }
+    }
+
+    /**
+     * T6 — runtime Live/VOD correction: the controller flips
+     * `isLive` to false once a declared-live item reports a
+     * finite duration under 10 h. Reflect it here: the LIVE
+     * badge and the zap buttons go away, and the next-episode
+     * line becomes relevant again. Only ever flips live→VOD
+     * (a VOD source starts false and stays false).
+     */
+    private fun applyLiveMode(live: Boolean) {
+        isLive = live
+        liveBadge.visibility = if (live) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.btnPrevChan).visibility =
+            if (live) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.btnZapMinus).visibility =
+            if (live) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.btnZapPlus).visibility =
+            if (live) View.VISIBLE else View.GONE
+        updateNextEpisodeLine()
     }
 
     /** VOD only: «Suivant: <next episode title>» (real data). Live:

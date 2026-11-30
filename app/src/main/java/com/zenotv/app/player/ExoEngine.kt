@@ -2,6 +2,7 @@ package com.zenotv.app.player
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import android.view.SurfaceView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -93,6 +94,12 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
      *  before the player exists) — applied once the player is built. */
     private var pendingSpeed = 1f
     private var pendingVolume = 1f
+    /** The source being played (T2: the HLS retry re-prepares it). */
+    private var currentSource: PlaySource? = null
+    /** T2 (Prysm): true while the forced-HLS retry is in flight —
+     *  set on the retry, cleared on STATE_READY, on the next
+     *  error, or on a new item (see [prepare]). One retry only. */
+    private var pendingHlsFallback = false
 
     // Disk cache for timeshift / re-watch (technique 16). Capped at
     // 512 MiB with a real LRU evictor (v1.0.4): the old NoOp evictor
@@ -132,7 +139,18 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // properties, as before.
         val okHttpClient = OkHttpClient.Builder()
             .dns(DnsConfig.currentDns)
-            .addInterceptor(VlcUserAgent.userAgentInterceptor())
+            // T3 / Prysm §4.2: a per-channel User-Agent (from the
+            // playlist headers) wins when the channel demands
+            // one; otherwise the VLC UA (rule 12-b). `.header()`
+            // replaces, never duplicates — the old interceptor
+            // stamped the VLC UA unconditionally and would have
+            // silently dropped a channel's own UA.
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("User-Agent", headers["User-Agent"] ?: VlcUserAgent.value)
+                    .build()
+                chain.proceed(req)
+            }
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -221,7 +239,12 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                 else -> return
             }
             _state.value = s
-            if (state == Player.STATE_READY) publishTracks()
+            if (state == Player.STATE_READY) {
+                // T2: a successful start re-arms the one-shot
+                // HLS retry for the next failure (Prysm :942).
+                pendingHlsFallback = false
+                publishTracks()
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -232,6 +255,38 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // T2 — HLS retry (Prysm `onPlayerError`, MIT): an
+            // IO_UNSPECIFIED failure on an unrecognised IPTV-like
+            // URL is Media3 reading HLS as progressive — retry
+            // ONCE with the HLS MIME forced, before any error
+            // reaches the coordinator (no engine switch, no
+            // « Lecture impossible » for a stream that just
+            // needs its type declared). A second failure falls
+            // through to the normal error path — never a loop.
+            val src = currentSource
+            if (!pendingHlsFallback && src != null &&
+                error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED &&
+                getStreamMimeType(src.uri) == null && looksLikeIptv(src.uri)
+            ) {
+                Log.w(
+                    "ExoEngine",
+                    "Unrecognized IPTV stream format — retrying with HLS fallback"
+                )
+                pendingHlsFallback = true
+                _state.value = EngineState.Preparing
+                try {
+                    releasePlayer()
+                    prepareInternal(src, 0L)
+                } catch (t: Throwable) {
+                    pendingHlsFallback = false
+                    releasePlayer()
+                    val msg = t.message ?: "ExoPlayer failed to start"
+                    _state.value = EngineState.Error(PlaybackError.ENGINE_CRASH, msg)
+                    _events.tryEmit(EngineEvent.Error(PlaybackError.ENGINE_CRASH, msg))
+                }
+                return
+            }
+            pendingHlsFallback = false
             val cls = classify(error)
             _state.value = EngineState.Error(cls, error.message ?: "ExoPlayer error")
             _events.tryEmit(EngineEvent.Error(cls, error.message ?: "ExoPlayer error"))
@@ -322,6 +377,11 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     override fun prepare(source: PlaySource, startPositionMs: Long) {
+        // T2: a new item gets a fresh HLS-fallback budget. The
+        // retry re-enters through prepareInternal(), never here,
+        // so it cannot re-arm itself.
+        if (currentSource?.id != source.id) pendingHlsFallback = false
+        currentSource = source
         releasePlayer()
         _state.value = EngineState.Preparing
         // Crash guard (preview crash 2026-11-30): never build a
@@ -345,6 +405,57 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         }
     }
 
+    /**
+     * T1 — stream MIME detection, copied from Prysm
+     * `ExoPlayerController.getStreamMimeType()` (dereferencex,
+     * MIT License — Copyright (c) dereferencex). The extension
+     * is read from the path BEFORE `?`, then content heuristics
+     * (`/live/`, `/stream/`, `/channel/`, `/hls/`, `/dash/`,
+     * `m3u8` anywhere) declare HLS. Unknown URLs return null —
+     * the type is never forced.
+     */
+    private fun getStreamMimeType(url: String, forceHls: Boolean = false): String? {
+        if (forceHls) return "application/x-mpegURL"
+        val lower = url.lowercase().split("?")[0]
+        return when {
+            lower.endsWith(".m3u8") || lower.endsWith(".m3u") -> "application/x-mpegURL"
+            lower.endsWith(".ts") -> "video/mp2t"
+            lower.endsWith(".mpd") -> "application/dash+xml"
+            lower.endsWith(".ism/") || lower.endsWith(".ismc") ||
+                lower.contains(".ism/manifest") -> "application/vnd.ms-sstr+xml"
+            lower.endsWith(".mp4") || lower.endsWith(".m4s") -> "video/mp4"
+            lower.endsWith(".aac") -> "audio/aac"
+            lower.endsWith(".mp3") -> "audio/mpeg"
+            lower.endsWith(".mkv") || lower.endsWith(".webm") -> "video/x-matroska"
+            lower.endsWith(".flv") -> "video/x-flv"
+            lower.endsWith(".mpg") || lower.endsWith(".mpeg") || lower.endsWith(".mpe") -> "video/mpeg"
+            lower.endsWith(".3gp") -> "video/3gpp"
+            lower.endsWith(".avi") -> "video/x-msvideo"
+            lower.endsWith(".wav") -> "audio/wav"
+            lower.endsWith(".ogg") || lower.endsWith(".oga") -> "audio/ogg"
+            lower.endsWith(".ac3") || lower.endsWith(".ec3") -> "audio/eac3"
+            lower.endsWith(".f4v") -> "video/x-flv"
+            lower.contains("/stream/") && lower.contains("channel") -> "video/mp2t"
+            lower.contains("/play/") && lower.contains("stream") -> "video/mp2t"
+            lower.contains("/live/") ||
+                lower.contains("/stream/") ||
+                lower.contains("/channel/") ||
+                lower.contains("/hls/") ||
+                lower.contains("/dash/") ||
+                lower.contains("m3u8") -> "application/x-mpegURL"
+            else -> null
+        }
+    }
+
+    /** T2 — IPTV-looking URL (Prysm `onPlayerError`): the HLS
+     *  retry only fires for these. */
+    private fun looksLikeIptv(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("/live/") || lower.contains("/stream/") ||
+            lower.contains("/channel/") || lower.contains("/hls/") ||
+            lower.contains("m3u8")
+    }
+
     private fun prepareInternal(source: PlaySource, startPositionMs: Long) {
         pendingSubtitleUri = source.subtitleUri
         val builder = MediaItem.Builder()
@@ -362,17 +473,16 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                     .build()
             )
         }
-        // HLS by content signal, not by extension (v1.0.3 — coach's
-        // order: ALL m3u/m3u8 links): ExoPlayer infers HLS from the
-        // `.m3u8` extension, so an extensionless HLS stream such as
-        // `get.php?...&output=m3u8` would be treated as progressive
-        // and fail (only the VLC fallback would then play it). Any
-        // URL that signals HLS anywhere in it (path or query, e.g.
-        // `output=m3u8`) is declared HLS explicitly. A URL with no
-        // HLS marker at all keeps extension inference and falls
-        // back to VLC on failure, as before.
-        if (source.uri.contains("m3u8", ignoreCase = true)) {
-            builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+        // T1 — stream MIME (Prysm `getStreamMimeType`, MIT):
+        // extension from the path before `?` + content
+        // heuristics (`/live/`, `/stream/`, `/channel/`, `/hls/`,
+        // `/dash/`, `m3u8` anywhere). v1.0.3 only checked
+        // `contains("m3u8")`, so an extensionless HLS stream such
+        // as `get.php?...` with no marker failed as progressive.
+        // Unknown URLs get no MIME (never forced) — the T2 retry
+        // covers those.
+        getStreamMimeType(source.uri, forceHls = pendingHlsFallback)?.let {
+            builder.setMimeType(it)
         }
         // External subtitles (SRT/ASS/VTT beside the video or chosen by user).
         source.subtitleUri?.let { subUri ->
@@ -390,6 +500,12 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             builder.setSubtitleConfigurations(listOf(sub))
         }
         // Widevine DRM (licensed content only — never Netflix).
+        // T7 (Prysm §8): HLS AES-128 (`#EXT-X-KEY:METHOD=AES-128`)
+        // is NOT DRM — ExoPlayer decrypts it directly with no
+        // DrmConfiguration, and no code here scans `#EXT-X-KEY`
+        // at all (verified: no such scan exists in the app).
+        // Only SAMPLE-AES / SAMPLE-AES-CTR would be DRM, and
+        // only a license URL in the source configures it.
         source.drmLicenseUrl?.let { licenseUrl ->
             builder.setDrmConfiguration(
                 MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)

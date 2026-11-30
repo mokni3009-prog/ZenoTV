@@ -5,7 +5,9 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.SurfaceHolder
 import android.view.SurfaceView
+import com.zenotv.app.VlcUserAgent
 import com.zenotv.app.feature.AudioFxManager
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,8 +34,12 @@ import org.videolan.libvlc.MediaPlayer
  * selected in Settings does NOT change this engine's resolution.
  * ExoPlayer stays the default engine, so the selected DNS covers the
  * normal playback path; VLC is fallback-only for formats ExoPlayer
- * cannot play. (User-Agent is likewise libVLC's own default here —
- * never overridden, plan 12-ب.)
+ * cannot play. (User-Agent, T4: set explicitly per media — the
+ * channel's own UA when the playlist demands one (T3), else the
+ * VLC UA (rule 12-b) — the same string libVLC sends by default.)
+ *
+ * T4/T5 are adapted from Prysm `VlcPlayerController.kt`
+ * (dereferencex, MIT License — Copyright (c) dereferencex).
  */
 class VlcEngine(private val context: Context) : IPlayerEngine {
 
@@ -62,6 +68,16 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
      *  before the engine exists) — applied once the player is ready. */
     private var pendingSpeed = 1f
     private var pendingVolume = 1f
+    /** T5 (Prysm §10): true once release starts — every VLC
+     *  callback checks it first, because native events can
+     *  arrive after release began. Volatile: VLC events fire
+     *  on the native thread. Cleared in [prepareInternal]. */
+    @Volatile
+    private var released = false
+    /** T5 (Prysm §10 fix #3/#4): the surface callback is stored
+     *  so it can be removed when the surface changes — never an
+     *  anonymous listener that outlives its view. */
+    private var surfaceCallback: SurfaceHolder.Callback? = null
 
     private fun libVlc(): LibVLC {
         libVlc?.let { return it }
@@ -105,6 +121,11 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
 
     private val eventListener = MediaPlayer.EventListener { event ->
         mainHandler.post {
+            // T5 (Prysm §10 fix #2/#6): a native event that
+            // arrives after release started — or a Runnable
+            // queued before the view detached — must not touch
+            // a player being torn down.
+            if (released) return@post
             when (event.type) {
                 MediaPlayer.Event.Opening -> _state.value = EngineState.Preparing
                 MediaPlayer.Event.Buffering -> {
@@ -148,6 +169,9 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun publishTracks() {
+        // T5 (Prysm §10 fix #5): never read track lists from a
+        // player being released.
+        if (released) return
         val mp = mediaPlayer ?: return
         // Guarded (v1.0.4): reading the track lists on the Main
         // Thread used to throw uncaught on some devices.
@@ -210,12 +234,25 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
 
     private fun prepareInternal(source: PlaySource, startPositionMs: Long) {
         currentSource = source
+        released = false
         val vlc = libVlc()
         val mp = MediaPlayer(vlc)
         mediaPlayer = mp
         mp.setEventListener(eventListener)
         val media = Media(vlc, Uri.parse(source.uri))
         media.setHWDecoderEnabled(policy.preferHardwareDecoding, false)
+        // T4 (Prysm §4.3, rule 12-b): explicit UA + per-channel
+        // headers. The channel's own UA (T3) wins when the
+        // playlist demands one; otherwise the VLC UA — never
+        // Chrome by default. Other headers ride as custom
+        // headers; User-Agent is NOT duplicated as one.
+        val effectiveUa = source.headers["User-Agent"] ?: VlcUserAgent.value
+        media.addOption(":http-user-agent=$effectiveUa")
+        source.headers.entries
+            .filterNot { it.key.equals("User-Agent", ignoreCase = true) }
+            .forEach { (key, value) ->
+                media.addOption(":http-custom-header=$key: $value")
+            }
         applyQualityPolicyTo(media)
         // Deinterlace (tech. 210): live TV channels are often 1080i;
         // libVLC deinterlaces on the GPU path, off for progressive.
@@ -241,7 +278,9 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         if (startPositionMs > 0) {
             mainHandler.postDelayed({
                 try {
-                    if (mediaPlayer === mp) mp.time = startPositionMs
+                    // T5 (Prysm §10 fix #6): the player may be
+                    // released by the time this fires.
+                    if (!released && mediaPlayer === mp) mp.time = startPositionMs
                 } catch (_: Throwable) { }
             }, 300)
         }
@@ -254,6 +293,11 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
 
     private fun attachToSurface(mp: MediaPlayer, view: SurfaceView) {
         try {
+            // T5 (Prysm §10 fix #4): detach the old attachment
+            // before adding a new one — re-attaching (channel
+            // switch, PiP return) used to stack attachments.
+            // detachViews() on a never-attached output is a no-op.
+            try { mp.vlcVout.detachViews() } catch (_: Throwable) {}
             mp.vlcVout.setVideoView(view)
             mp.vlcVout.attachViews()
         } catch (_: Throwable) {
@@ -280,12 +324,25 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         _state.value = EngineState.Released
     }
 
+    /**
+     * T5 — release order (Prysm `VlcPlayerController.release`,
+     * MIT): released = true FIRST (every callback checks it),
+     * then setEventListener(null) BEFORE stop() (stop fires
+     * Stopped events on the native thread), then stop(),
+     * detachViews() (idempotent — may already have run in
+     * surfaceDestroyed), then player.release(). libVLC itself
+     * is released in [release], after the player, as before.
+     * Everything catches Throwable, not Exception — VLC throws
+     * native Errors (e.g. UnsatisfiedLinkError). Idempotent:
+     * a second call with no player is a no-op.
+     */
     private fun releasePlayer() {
+        released = true
         val mp = mediaPlayer ?: return
         mediaPlayer = null
         try { mp.setEventListener(null) } catch (_: Throwable) {}
-        try { mp.vlcVout.detachViews() } catch (_: Throwable) {}
         try { mp.stop() } catch (_: Throwable) {}
+        try { mp.vlcVout.detachViews() } catch (_: Throwable) {}
         try { mp.release() } catch (_: Throwable) {}
     }
 
@@ -326,9 +383,31 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     }
 
     override fun attachSurface(surface: Any?) {
+        // T5 (Prysm §10 fix #3/#4): the old surface callback is
+        // removed before a new one is added — never stacked,
+        // never anonymous-and-leaked.
+        try {
+            surfaceCallback?.let { cb -> surfaceView?.holder?.removeCallback(cb) }
+        } catch (_: Throwable) {}
+        surfaceCallback = null
         surfaceView = surface as? SurfaceView
-        val mp = mediaPlayer ?: return
         val view = surfaceView ?: return
+        // T5 (Prysm §10 fix #1): Android destroys the surface
+        // BEFORE release() during back navigation — detach the
+        // video output the moment the surface dies so VLC never
+        // writes to a dead surface (native SIGSEGV).
+        val cb = object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {}
+            override fun surfaceChanged(
+                holder: SurfaceHolder, format: Int, width: Int, height: Int
+            ) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                try { mediaPlayer?.vlcVout?.detachViews() } catch (_: Throwable) {}
+            }
+        }
+        surfaceCallback = cb
+        try { view.holder.addCallback(cb) } catch (_: Throwable) {}
+        val mp = mediaPlayer ?: return
         attachToSurface(mp, view)
     }
 

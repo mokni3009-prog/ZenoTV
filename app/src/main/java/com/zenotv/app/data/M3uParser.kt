@@ -63,7 +63,12 @@ object M3uParser {
         /** Series base title ("Breaking Bad" for "Breaking Bad S01E01"). */
         val seriesTitle: String? = null,
         val season: Int? = null,
-        val episode: Int? = null
+        val episode: Int? = null,
+        /** Per-channel request headers (T3, Prysm §4.1):
+         *  `#EXTVLCOPT` / `#KODIPROP:inputstream.adaptive.stream_headers`
+         *  / `#EXTHTTP:{JSON}` / `#EXTINF` http-user-agent+referrer /
+         *  VLC `|` URL syntax. Empty when the list declares none. */
+        val headers: Map<String, String> = emptyMap()
     )
 
     data class Classification(
@@ -236,12 +241,38 @@ object M3uParser {
             // between #EXTINF and its URL). It is consumed by that
             // one entry and never leaks to the entries after it.
             var lastExtgrp: String? = null
+            // T3 (Prysm §4.1): header-directive lines seen
+            // recently. Only directive lines are kept (bounded,
+            // small), each with its line number — the search
+            // window is 30 lines before the URL (Prysm) + 5
+            // lines after it (lookahead below). Older entries
+            // are evicted as lines pass.
+            val directiveWindow = ArrayDeque<Pair<Int, String>>()
+            fun noteDirective(line: String) {
+                directiveWindow.addLast(scanned to line)
+                while (directiveWindow.isNotEmpty() &&
+                    directiveWindow.first().first < scanned - 30
+                ) directiveWindow.removeFirst()
+            }
 
-            for (raw in reader.lineSequence()) {
+            // Pushback line source: the 5-after lookahead pulls
+            // lines ahead and pushes them back, so the main loop
+            // still processes every line exactly once, in order.
+            val lineIterator = reader.lineSequence().iterator()
+            val pushback = ArrayDeque<String>()
+            fun nextRaw(): String? =
+                if (pushback.isNotEmpty()) pushback.removeFirst()
+                else if (lineIterator.hasNext()) lineIterator.next() else null
+
+            var raw: String? = nextRaw()
+            while (raw != null) {
                 val line = raw.trim().removePrefix("\uFEFF")
                 scanned++
                 if (scanned % 200 == 0) onProgress(scanned)
-                if (line.isEmpty()) continue
+                if (line.isEmpty()) {
+                    raw = nextRaw()
+                    continue
+                }
                 if (MEDIA_PLAYLIST_MARKERS.any { line.startsWith(it) }) {
                     mediaPlaylist = true
                 }
@@ -291,8 +322,21 @@ object M3uParser {
                         }
                     }
                     line.startsWith("#EXTVLCOPT") -> {
-                        // Player option for the pending entry: ignorable,
-                        // it does not end the entry.
+                        // T3: a player option for the pending entry —
+                        // it does not end the entry, but its
+                        // http-user-agent / referrer / origin IS a
+                        // request header for that entry.
+                        noteDirective(line)
+                    }
+                    line.startsWith("#KODIPROP:") -> {
+                        // T3: only inputstream.adaptive.stream_headers
+                        // carries request headers (license_type /
+                        // license_key are DRM — never used here).
+                        noteDirective(line)
+                    }
+                    line.startsWith("#EXTHTTP:") -> {
+                        // T3: OTT Navigator JSON headers.
+                        noteDirective(line)
                     }
                     line.startsWith("#") -> {
                         // Other directives (#EXT-X-…, comments, …):
@@ -308,19 +352,58 @@ object M3uParser {
                         if (p != null) {
                             val title = titleFromExtinf(p.line)
                                 .ifEmpty { p.attrs["tvg-name"] ?: "Sans titre" }
+                            // T3: headers, lowest priority first.
+                            // EXTINF attributes < directive window
+                            // (30 lines before + 5 after) < `|` URL.
+                            val (cleanUrl, urlHeaders) = parseUrlHeaders(line)
+                            val directiveHeaders = LinkedHashMap<String, String>()
+                            for ((idx, dLine) in directiveWindow) {
+                                if (idx < scanned - 30) continue
+                                headersFromDirectiveLine(dLine, directiveHeaders)
+                            }
+                            // 5-after lookahead (Prysm): some
+                            // providers put their directives AFTER
+                            // the URL. Pull up to 5 lines, fold
+                            // any directives in, then push the
+                            // lines back for normal processing.
+                            val after = ArrayList<String>(5)
+                            repeat(5) { nextRaw()?.let { after += it } }
+                            for (aLine in after) {
+                                val t = aLine.trim().removePrefix("\uFEFF")
+                                if (t.startsWith("#KODIPROP:") ||
+                                    t.startsWith("#EXTVLCOPT") ||
+                                    t.startsWith("#EXTHTTP:")
+                                ) headersFromDirectiveLine(t, directiveHeaders)
+                                pushback.addLast(aLine)
+                            }
+                            val headers = mergeHeaderTiers(
+                                p.attrs, directiveHeaders, urlHeaders
+                            )
                             yield(
                                 toEntry(
-                                    title, line, p.attrs["tvg-logo"],
-                                    p.attrs["group-title"], p.attrs["tvg-id"]
+                                    title, cleanUrl, p.attrs["tvg-logo"],
+                                    p.attrs["group-title"], p.attrs["tvg-id"],
+                                    headers
                                 )
                             )
                             pending = null
-                        } else if (looksLikeMediaUrl(line)) {
-                            val title = titleFromUrl(line)
-                            yield(toEntry(title, line, null, null, null))
+                        } else {
+                            // Bare URL: split `|` headers FIRST, so
+                            // the extension checks see the clean URL.
+                            val (cleanUrl, urlHeaders) = parseUrlHeaders(line)
+                            if (looksLikeMediaUrl(cleanUrl)) {
+                                val title = titleFromUrl(cleanUrl)
+                                yield(
+                                    toEntry(
+                                        title, cleanUrl, null, null, null,
+                                        urlHeaders
+                                    )
+                                )
+                            }
                         }
                     }
                 }
+                raw = nextRaw()
             }
             if (pending != null) malformed++
             onProgress(scanned)
@@ -357,7 +440,8 @@ object M3uParser {
     private data class PendingExtinf(val attrs: Map<String, String>, val line: String)
 
     private fun toEntry(
-        title: String, url: String, logo: String?, group: String?, tvgId: String?
+        title: String, url: String, logo: String?, group: String?, tvgId: String?,
+        headers: Map<String, String> = emptyMap()
     ): M3uEntry {
         // A blank group is no group: the importer falls back to
         // "Sans groupe", never to the list name.
@@ -367,7 +451,7 @@ object M3uParser {
         return M3uEntry(
             title = title, url = url, logo = logo, group = cleanGroup, tvgId = tvgId,
             kind = kind, seriesTitle = ep?.first, season = ep?.second,
-            episode = ep?.third
+            episode = ep?.third, headers = headers
         )
     }
 
@@ -590,6 +674,233 @@ object M3uParser {
      *  `[^\s"',]+` stops at, plus comma). */
     private fun isAttrValueEnd(c: Char): Boolean =
         c == ' ' || c == '\t' || c == '"' || c == '\'' || c == ','
+
+    // ------------------------------------------------------------------
+    // T3 — per-channel request headers (adapted from Prysm
+    // `client/lib/m3u-parser.ts`, dereferencex, MIT License —
+    // Copyright (c) dereferencex). Five sources, highest
+    // priority last when merging:
+    //   `#EXTINF` http-user-agent / http-referrer
+    //   < `#KODIPROP:inputstream.adaptive.stream_headers` /
+    //     `#EXTVLCOPT:http-*` / `#EXTHTTP:{JSON}`
+    //   < VLC `|` URL syntax.
+    // Search window (Prysm): 30 lines before the URL + 5 after.
+    // Header names are normalised: user-agent → User-Agent,
+    // referer/referrer → Referer, origin → Origin.
+    // `#KODIPROP` license_type / license_key are DRM and are
+    // deliberately NEVER read here (no DRM in Zeno TV).
+    // ------------------------------------------------------------------
+
+    /** `user-agent` → `User-Agent`, `referer` → `Referer`,
+     *  `origin` → `Origin`; anything else stays as written. */
+    internal fun normalizeHeaderName(name: String): String = when (name.lowercase()) {
+        "user-agent" -> "User-Agent"
+        "referer", "referrer" -> "Referer"
+        "origin" -> "Origin"
+        else -> name
+    }
+
+    /**
+     * Headers carried by ONE directive line. `out` is filled in
+     * document order — a later line wins on a repeated name, as
+     * in Prysm. Values split on the FIRST `=` only, so `=` and
+     * `:` inside a value (ClearKey-style pairs, `https://…`
+     * URLs) survive. Non-directive lines add nothing.
+     */
+    internal fun headersFromDirectiveLine(line: String, out: MutableMap<String, String>) {
+        when {
+            line.startsWith("#KODIPROP:") -> {
+                val rest = line.removePrefix("#KODIPROP:")
+                val eq = rest.indexOf('=')
+                if (eq < 0) return
+                val key = rest.substring(0, eq).trim()
+                val value = rest.substring(eq + 1).trim()
+                // Only stream_headers carries request headers.
+                if (key != "inputstream.adaptive.stream_headers") return
+                // Format: key1=value1&key2=value2 — split each
+                // pair on its FIRST `=` only.
+                for (pair in value.split('&')) {
+                    val peq = pair.indexOf('=')
+                    if (peq < 0) continue
+                    val hk = pair.substring(0, peq).trim()
+                    val hv = pair.substring(peq + 1).trim()
+                    if (hk.isNotEmpty() && hv.isNotEmpty()) {
+                        out[normalizeHeaderName(hk)] = hv
+                    }
+                }
+            }
+            line.startsWith("#EXTVLCOPT:http-user-agent=") -> {
+                val v = line.removePrefix("#EXTVLCOPT:http-user-agent=").trim()
+                if (v.isNotEmpty()) out["User-Agent"] = v
+            }
+            line.startsWith("#EXTVLCOPT:http-referrer=") -> {
+                val v = line.removePrefix("#EXTVLCOPT:http-referrer=").trim()
+                if (v.isNotEmpty()) out["Referer"] = v
+            }
+            line.startsWith("#EXTVLCOPT:http-origin=") -> {
+                val v = line.removePrefix("#EXTVLCOPT:http-origin=").trim()
+                if (v.isNotEmpty()) out["Origin"] = v
+            }
+            line.startsWith("#EXTHTTP:") -> {
+                val json = line.removePrefix("#EXTHTTP:").trim()
+                for ((k, v) in parseFlatJsonObject(json)) {
+                    if (v.isNotEmpty()) out[normalizeHeaderName(k)] = v
+                }
+            }
+        }
+    }
+
+    /**
+     * VLC `|` URL syntax: `http://…|User-Agent:foo|Referer:bar`
+     * → clean URL + headers. Split on the FIRST `|`; each part
+     * splits on the FIRST `:`.
+     */
+    internal fun parseUrlHeaders(url: String): Pair<String, Map<String, String>> {
+        val pipe = url.indexOf('|')
+        if (pipe < 0) return url to emptyMap()
+        val headers = LinkedHashMap<String, String>()
+        for (entry in url.substring(pipe + 1).split('|')) {
+            val colon = entry.indexOf(':')
+            if (colon < 0) continue
+            val name = entry.substring(0, colon).trim()
+            val value = entry.substring(colon + 1).trim()
+            if (name.isNotEmpty() && value.isNotEmpty()) {
+                headers[normalizeHeaderName(name)] = value
+            }
+        }
+        return url.substring(0, pipe) to headers
+    }
+
+    /** Merge the three tiers: EXTINF < directives < `|` URL. */
+    internal fun mergeHeaderTiers(
+        extinfAttrs: Map<String, String>,
+        directiveHeaders: Map<String, String>,
+        urlHeaders: Map<String, String>
+    ): Map<String, String> {
+        if (extinfAttrs.isEmpty() && directiveHeaders.isEmpty() &&
+            urlHeaders.isEmpty()
+        ) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        extinfAttrs["http-user-agent"]?.takeIf { it.isNotEmpty() }?.let {
+            out["User-Agent"] = it
+        }
+        extinfAttrs["http-referrer"]?.takeIf { it.isNotEmpty() }?.let {
+            out["Referer"] = it
+        }
+        out.putAll(directiveHeaders)
+        out.putAll(urlHeaders)
+        return out
+    }
+
+    /**
+     * Minimal flat-JSON object parser (`{"k":"v",…}`) for
+     * `#EXTHTTP:` and for the stored header JSON — string
+     * values only, linear, no regex, no dependency (org.json
+     * would break the plain-kotlinc testability of this file).
+     * Malformed input yields a partial map, never a throw.
+     */
+    internal fun parseFlatJsonObject(json: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        var i = 0
+        val n = json.length
+        fun skipWs() {
+            while (i < n && json[i].isWhitespace()) i++
+        }
+        fun parseString(): String? {
+            if (i >= n || json[i] != '"') return null
+            i++
+            val sb = StringBuilder()
+            while (i < n) {
+                val c = json[i]
+                if (c == '\\' && i + 1 < n) {
+                    when (val e = json[i + 1]) {
+                        'n' -> sb.append('\n')
+                        't' -> sb.append('\t')
+                        'r' -> sb.append('\r')
+                        'u' -> {
+                            if (i + 5 < n) {
+                                json.substring(i + 2, i + 6)
+                                    .toIntOrNull(16)?.let { sb.append(it.toChar()) }
+                                i += 4
+                            }
+                        }
+                        else -> sb.append(e)
+                    }
+                    i += 2
+                } else if (c == '"') {
+                    i++
+                    return sb.toString()
+                } else {
+                    sb.append(c)
+                    i++
+                }
+            }
+            return null
+        }
+        skipWs()
+        if (i >= n || json[i] != '{') return out
+        i++
+        while (true) {
+            skipWs()
+            if (i >= n) break
+            if (json[i] == '}') break
+            val key = parseString() ?: break
+            skipWs()
+            if (i >= n || json[i] != ':') break
+            i++
+            skipWs()
+            val value = parseString() ?: break
+            out[key] = value
+            skipWs()
+            if (i < n && json[i] == ',') {
+                i++
+                continue
+            }
+            if (i < n && json[i] == '}') break
+            break
+        }
+        return out
+    }
+
+    /** Encode headers as one flat JSON object string for Room. */
+    internal fun encodeHeaders(headers: Map<String, String>): String {
+        if (headers.isEmpty()) return ""
+        val sb = StringBuilder("{")
+        var first = true
+        for ((k, v) in headers) {
+            if (!first) sb.append(',')
+            first = false
+            sb.append('"').append(jsonEscape(k)).append("\":\"")
+                .append(jsonEscape(v)).append('"')
+        }
+        sb.append('}')
+        return sb.toString()
+    }
+
+    /** Decode [encodeHeaders] output; garbage → empty map. */
+    internal fun decodeHeaders(json: String?): Map<String, String> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return try {
+            parseFlatJsonObject(json)
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun jsonEscape(s: String): String {
+        val sb = StringBuilder()
+        for (c in s) {
+            when (c) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (c < ' ') sb.append("\\u%04x".format(c.code)) else sb.append(c)
+            }
+        }
+        return sb.toString()
+    }
 
     /**
      * Whether a URL *may* be a playlist (m3u, or m3u8).

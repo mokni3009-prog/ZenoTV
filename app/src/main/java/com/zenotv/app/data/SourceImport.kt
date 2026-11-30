@@ -926,12 +926,18 @@ object SourceImporter {
      * NEVER the profile / list name, so a list can never collapse
      * into a phantom item named after the list.
      */
-    private fun singleChannelEntry(sourceRef: String): M3uParser.M3uEntry =
-        M3uParser.M3uEntry(
-            title = titleFromUrl(sourceRef),
-            url = sourceRef, logo = null, group = null,
-            tvgId = null, kind = ContentKind.CHANNEL
+    private fun singleChannelEntry(sourceRef: String): M3uParser.M3uEntry {
+        // T3: a single-stream URL may itself carry VLC `|`
+        // headers — split them off so the stored URL is clean
+        // and the headers travel with the channel.
+        val (cleanUrl, headers) = M3uParser.parseUrlHeaders(sourceRef)
+        return M3uParser.M3uEntry(
+            title = titleFromUrl(cleanUrl),
+            url = cleanUrl, logo = null, group = null,
+            tvgId = null, kind = ContentKind.CHANNEL,
+            headers = headers
         )
+    }
 
     private fun titleFromUrl(url: String): String {
         val name = url.substringAfterLast('/')
@@ -1261,7 +1267,8 @@ object SourceImporter {
                                 channelNumber = channelNumber,
                                 packageId = if (moved) pkg.id else old.packageId,
                                 sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
-                                originSortOrder = origin, originPackageId = pkg.id
+                                originSortOrder = origin, originPackageId = pkg.id,
+                                headersJson = M3uParser.encodeHeaders(e.headers)
                             )
                         } else {
                             channelBatch += ChannelEntity(
@@ -1270,7 +1277,8 @@ object SourceImporter {
                                 sourceUrl = e.url, name = e.title, logoUrl = e.logo,
                                 channelNumber = channelNumber,
                                 sortOrder = nextSort(pkg.id), originSortOrder = origin,
-                                originPackageId = pkg.id
+                                originPackageId = pkg.id,
+                                headersJson = M3uParser.encodeHeaders(e.headers)
                             ).also { keptChannelIds += it.id }
                         }
                         processed++
@@ -1290,7 +1298,8 @@ object SourceImporter {
                                 sourceUrl = e.url, title = e.title, posterUrl = e.logo,
                                 packageId = if (moved) pkg.id else old.packageId,
                                 sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
-                                originSortOrder = origin, originPackageId = pkg.id
+                                originSortOrder = origin, originPackageId = pkg.id,
+                                headersJson = M3uParser.encodeHeaders(e.headers)
                             )
                         } else {
                             movieBatch += MovieEntity(
@@ -1298,7 +1307,8 @@ object SourceImporter {
                                 profileId = profileId, packageId = pkg.id,
                                 sourceUrl = e.url, title = e.title, posterUrl = e.logo,
                                 sortOrder = nextSort(pkg.id), originSortOrder = origin,
-                                originPackageId = pkg.id
+                                originPackageId = pkg.id,
+                                headersJson = M3uParser.encodeHeaders(e.headers)
                             ).also { keptMovieIds += it.id }
                         }
                         processed++
@@ -1348,13 +1358,15 @@ object SourceImporter {
                 if (oldEp != null) {
                     keptEpisodeIds += oldEp.id
                     episodeBatch += oldEp.copy(
-                        title = e.title, sourceUrl = e.url, thumbUrl = e.logo
+                        title = e.title, sourceUrl = e.url, thumbUrl = e.logo,
+                        headersJson = M3uParser.encodeHeaders(e.headers)
                     )
                 } else {
                     episodeBatch += EpisodeEntity(
                         id = UUID.randomUUID().toString(), seriesId = seriesId,
                         seasonNumber = season, episodeNumber = episodeNo,
-                        title = e.title, sourceUrl = e.url, thumbUrl = e.logo
+                        title = e.title, sourceUrl = e.url, thumbUrl = e.logo,
+                        headersJson = M3uParser.encodeHeaders(e.headers)
                     ).also { keptEpisodeIds += it.id }
                 }
                 processed++

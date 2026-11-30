@@ -346,12 +346,22 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
             // no aggressive frame dropping, no cheap deinterlace.
             MPVLib.setOptionString("deinterlace", "yes")
             // --- Network identity (12-ب): VLC User-Agent on every request ---
-            MPVLib.setOptionString("user-agent", VlcUserAgent.value)
+            // Prysm T4 — all engines, not VLC only (coach's clarification):
+            // a per-channel User-Agent (from the playlist headers) wins
+            // when the channel demands one; otherwise the VLC UA (rule
+            // 12-b). The channel UA must not also be sent in
+            // http-header-fields (no duplication).
+            val channelUa = source.headers.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+            MPVLib.setOptionString("user-agent", channelUa ?: VlcUserAgent.value)
             val referer = source.headers.entries
                 .firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
             if (referer != null) MPVLib.setOptionString("referrer", referer)
             val extra = source.headers.entries
-                .filterNot { it.key.equals("Referer", ignoreCase = true) }
+                .filterNot {
+                    it.key.equals("Referer", ignoreCase = true) ||
+                        it.key.equals("User-Agent", ignoreCase = true)
+                }
                 .joinToString(", ") { "${it.key}: ${it.value}" }
             if (extra.isNotBlank()) {
                 MPVLib.setOptionString("http-header-fields", extra)
