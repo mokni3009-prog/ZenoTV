@@ -87,30 +87,36 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
 
       - name: Publish release
-        # v1.0.3 (coach's direct order 2026-11-30: accept HTTP 884):
+        # v1.0.4 (coach's order 2026-11-30: fix the 4 fatal v1.0.3 bugs):
         # publish ONLY the universal APK (arm64-v8a + armeabi-v7a in
         # one file — 64-bit and 32-bit) so the same download works on
         # every phone, tablet and TV box. The per-ABI splits stay as
         # CI artifacts.
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.3
-          name: Zeno TV v1.0.3
+          tag_name: v1.0.4
+          name: Zeno TV v1.0.4
           body: |
-            Zeno TV v1.0.3 — HTTP 884 accepted + clearer error messages.
+            Zeno TV v1.0.4 — empty lists, Series and Settings crash fixed.
 
-            - HTTP 884 is now accepted: some provider servers answer
-              the M3U export (`get.php`) with the non-standard status
-              884 while the body IS a valid playlist — the app now
-              reads and imports that body as a list, exactly like a
-              2xx answer. If the 884 body is not a valid list, the
-              clear French error («Liste vide…» / «Liste illisible…»)
-              is shown instead — no crash, no empty screen.
-            - Clearer load errors: when a server refuses the list
-              with another HTTP status, the error now shows the code
-              plus a short excerpt of the server's answer, so the
-              cause is visible at a glance. The excerpt is shown on
-              screen only and is never sent in error reports.
+            - Empty lists fixed: the loading page no longer advances to
+              Live TV unless the rows are really saved in the database
+              (post-commit verification); a failed save returns to the
+              add screen with a clear message instead of empty lists.
+            - Series opens: VodActivity now handles the Series intent
+              (onNewIntent) instead of showing the old Movies screen.
+            - Settings crash fixed on Android 9 (API 28):
+              hasOnLongClickListeners() is API 29+ and was called
+              unguarded — now guarded, with an API 28 fallback.
+            - HTTP 884 with an empty body is now a clear failure
+              (« Le serveur a refusé (HTTP 884) — réponse vide ») and
+              the import makes exactly one request (no fast retries).
+            - Full code review against the implementation plan
+              (data / UI / player): package-rename no longer deletes
+              rows and favorites on re-import, favorites chunked,
+              legacy audio focus on API 23-25, live edge recovery,
+              watchdog/position-loop leaks fixed, LRU cache 512 MiB,
+              VLC native probe in the self-test, and more.
             - Same permanent signing key, same permissions, targetSdk 36.
 
             Universal APK: arm64-v8a + armeabi-v7a in one file — the
