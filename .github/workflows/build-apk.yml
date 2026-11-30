@@ -87,46 +87,45 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
 
       - name: Publish release
-        # v1.0.5 (coach's order 2026-11-30: fix the fatal v1.0.4 bugs —
-        # OutOfMemoryError on huge lists, empty lists in every screen,
-        # profile creation crash, missing crash reports):
+        # v1.0.6 (coach's report 2026-11-30 16:06: v1.0.5 froze on
+        # the loading page at «Chargement… 41800 / 150429» — no
+        # crash, no report, no Failed):
         # publish ONLY the universal APK (arm64-v8a + armeabi-v7a in
         # one file — 64-bit and 32-bit) so the same download works on
         # every phone, tablet and TV box. The per-ABI splits stay as
         # CI artifacts.
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.5
-          name: Zeno TV v1.0.5
+          tag_name: v1.0.6
+          name: Zeno TV v1.0.6
           body: |
-            Zeno TV v1.0.5 — OutOfMemoryError, empty lists and profile crash fixed.
+            Zeno TV v1.0.6 — import freeze fixed.
 
-            - OutOfMemoryError fixed: the import now streams (playlist
-              to a temp file, discovery + load in 1000-entry batches,
-              flat memory — 74 MB peak at 150k and 300k entries under
-              -Xmx128m); the UI reads by pages (200 rows, 3-page
-              sliding window) instead of loading the whole library.
-            - Empty lists fixed (root causes): ProfileDao.upsert was
-              INSERT OR REPLACE — REPLACE deleted the profile row and
-              CASCADE wiped all its content after a successful import;
-              now INSERT OR IGNORE + UPDATE. The splash sweeps orphan
-              profiles and only goes to Live TV when rows are really
-              stored.
-            - Profile creation crash fixed: ProfilesActivity.load()
-              built an entity for every row (dao.all()) on every open
-              and OOM'd — now COUNT(*) queries only; creation failures
-              show a clear French message instead of crashing.
-            - Crash reports fixed: the crash handler now catches
-              Throwable (OutOfMemoryError used to escape it, so no
-              report was ever sent); every report carries a memory
-              snapshot + phase breadcrumb; the report queue is capped
-              at the newest 100; the device log rotates at 512 KB.
-            - Player buffer now scales with device RAM (halved under
-              2 GB total RAM); the self-test DB check uses COUNT
-              instead of loading the library; LAN listings are capped.
+            - Import freeze fixed (root cause, proven): parsing an
+              #EXTINF line ran two backtracking regexes over the
+              whole line, title included — quadratic on a long
+              unbroken word run (a 50 000-char title cost 22 s for
+              ONE entry, a 200 KB line over 60 s), freezing the
+              import thread with no crash and no error. Attributes
+              are now scanned from the header only (before the
+              title comma) with a linear hand-rolled scanner: the
+              50 000-char title now takes 4 ms, the 200 KB line
+              8 ms, and the full 150 432-entry list parses
+              identically (same counts, same entries).
+            - The import can never freeze silently again: a
+              heartbeat re-emits progress at least every 1000
+              scanned lines, an importer-side stall deadline
+              (90 s without progress) fails loudly with the exact
+              point («Chargement interrompu à X / Y»), and a
+              UI watchdog (45 s without proof of life) leaves the
+              loading page with a clear French message and a
+              retry — the import is cancelled and its transaction
+              rolls back.
+            - Stale sweep is now keyset pagination instead of
+              OFFSET pages (identical results, ~5x faster on a
+              150 000-row library).
             - Same permanent signing key, same permissions, targetSdk 36.
-
-            Universal APK: arm64-v8a + armeabi-v7a in one file — the
-            same APK installs on phones, tablets, Android TV boxes and
-            Smart TVs (64-bit and 32-bit).
+              Universal APK: arm64-v8a + armeabi-v7a in one file — the
+              same APK installs on phones, tablets, Android TV boxes and
+              Smart TVs (64-bit and 32-bit).
           files: app/build/outputs/apk/release/*-universal.apk

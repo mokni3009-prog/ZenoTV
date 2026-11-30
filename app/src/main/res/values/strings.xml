@@ -265,6 +265,9 @@
     <string name="import_loading">Chargement… %1$d / %2$d</string>
     <string name="import_saving">Enregistrement… %1$d / %2$d</string>
     <string name="import_verifying">Vérification…</string>
+    <!-- v1.0.6: stall watchdog — the import proved nothing for 45 s -->
+    <string name="import_stalled">Le chargement semble bloqué à %1$d / %2$d. Veuillez réessayer.</string>
+    <string name="import_stalled_unknown">Le chargement semble bloqué. Veuillez réessayer.</string>
     <string name="import_done">Chargé : %1$d chaîne(s) · %2$d film(s) · %3$d série(s)</string>
     <string name="import_mismatch">Attention : compteurs différents — %1$d découvert(s), %2$d chargé(s)</string>
     <string name="import_malformed">%1$d ligne(s) sans URL ignorée(s)</string>

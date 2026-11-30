@@ -6,6 +6,7 @@ import com.zenotv.app.VlcUserAgent
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -96,6 +97,29 @@ object SourceImporter {
 
     /** Stale-sweep id page size (v1.0.5). */
     private const val ID_PAGE = 1000
+
+    /**
+     * Stall guard (v1.0.6): no progress emission for this long
+     * means the import is stuck — a hung Room write, a dead
+     * reader, a parser spin the UI watchdog cannot see — and the
+     * import must fail loudly with the last counts instead of
+     * standing on the loading page for ever. 90 s is far above
+     * any legitimate gap between emissions (a 1000-entry batch
+     * with its database writes takes seconds even on a slow
+     * phone; the heartbeat below emits at least every 1000
+     * scanned lines). The UI watchdog (45 s, AddListActivity)
+     * fires first in the normal case; this is the backstop for
+     * when the activity is gone or its handler is not running.
+     */
+    internal const val STALL_TIMEOUT_MS = 90_000L
+
+    /**
+     * v1.0.6 — the import made no progress for [STALL_TIMEOUT_MS].
+     * Carries the last counts so the failure message can say
+     * exactly where it stopped («… à X / Y»).
+     */
+    internal class ImportStalledException(val loaded: Int, val total: Int) :
+        IllegalStateException("import stalled at $loaded / $total")
 
     /**
      * Non-standard HTTP status some Xtream-style provider servers
@@ -741,7 +765,16 @@ object SourceImporter {
                 )
             }
         } catch (e: Throwable) {
-            onProgress(ImportProgress.Failed(safeImportMessage(e)))
+            // v1.0.6: a stalled import names where it stopped
+            // («… à X / Y») instead of the generic message — the
+            // user (and the next diagnosis) must see the exact
+            // point, and the orphan profile is still deleted.
+            val msg = if (e is ImportStalledException) {
+                "Chargement interrompu à ${e.loaded} / ${e.total} — veuillez réessayer"
+            } else {
+                safeImportMessage(e)
+            }
+            onProgress(ImportProgress.Failed(msg))
             deleteOrphanProfile(db, profileId)
             return null
         }
@@ -1060,6 +1093,29 @@ object SourceImporter {
         var channelNumber = 0
         var processed = 0
 
+        // v1.0.6 — stall guard (heartbeat): every progress
+        // emission refreshes this timestamp; if no emission
+        // happens for STALL_TIMEOUT_MS the import is stuck and
+        // [checkStall] throws [ImportStalledException] (caught by
+        // runStreamingLoad as a clear Failed with the last
+        // counts). Checked between batches and between sweep
+        // pages — i.e. at every suspension point of the load. It
+        // cannot interrupt a thread spinning INSIDE one parser
+        // call (no suspension point there); that case is covered
+        // by the UI watchdog in AddListActivity, which runs on
+        // the main thread and fires even while the import thread
+        // spins — and by the v1.0.6 parser fix, which removes
+        // the only known spin (quadratic parseAttrs).
+        var lastEmitMs = SystemClock.elapsedRealtime()
+        fun touchProgress() {
+            lastEmitMs = SystemClock.elapsedRealtime()
+        }
+        fun checkStall() {
+            if (SystemClock.elapsedRealtime() - lastEmitMs > STALL_TIMEOUT_MS) {
+                throw ImportStalledException(processed, totalEntries)
+            }
+        }
+
         suspend fun flushBatches() {
             if (pkgBatch.isNotEmpty()) {
                 catalog.upsertPackages(pkgBatch.toList())
@@ -1084,6 +1140,7 @@ object SourceImporter {
         }
 
         fun emitLoading() {
+            touchProgress()
             onProgress(ImportProgress.Loading(processed, totalEntries))
         }
 
@@ -1095,7 +1152,18 @@ object SourceImporter {
                 return
             }
             openReader!!().use { reader ->
-                for (e in M3uParser.streamEntries(reader)) consume(e)
+                // Heartbeat (v1.0.6): the parser reports every 200
+                // scanned lines. During long runs of entries that
+                // do not advance `processed` (series-only
+                // stretches of pass 2a) the bar used to look
+                // frozen while the import was working — re-emit
+                // the current counts regularly so the UI (and its
+                // stall watchdog) sees proof of life, and check
+                // the stall deadline at every report.
+                for (e in M3uParser.streamEntries(reader) { scanned ->
+                    if (scanned % 1000 == 0) emitLoading()
+                    checkStall()
+                }) consume(e)
             }
         }
 
@@ -1295,19 +1363,33 @@ object SourceImporter {
             flushBatches()
         }
 
-        /** Id-only page scan (stale sweep): no entity is ever materialised. */
+        /**
+         * Id-only page scan (stale sweep): no entity is ever
+         * materialised. Keyset pagination (v1.0.6): the old
+         * OFFSET pages re-scanned from the start on every page —
+         * O(n²), ~19 s on a 150 000-row library in simulation
+         * (and far worse on a slow phone) — while the Saving
+         * phase showed nothing. Resuming after the last id seen
+         * keeps the sweep linear; kept ∪ stale is still exactly
+         * every row of this profile (ids are unique, nothing is
+         * inserted during the sweep — it runs inside the import
+         * transaction). The sweep itself refreshes the heartbeat
+         * and honours the stall deadline per page.
+         */
         suspend fun staleIds(
-            page: suspend (limit: Int, offset: Int) -> List<String>,
+            pageAfter: suspend (limit: Int, afterId: String) -> List<String>,
             kept: Set<String>
         ): List<String> {
             val stale = mutableListOf<String>()
-            var offset = 0
+            var afterId = ""
             while (true) {
-                val ids = page(ID_PAGE, offset)
+                checkStall()
+                val ids = pageAfter(ID_PAGE, afterId)
                 if (ids.isEmpty()) break
                 for (id in ids) if (id !in kept) stale += id
+                touchProgress()
                 if (ids.size < ID_PAGE) break
-                offset += ids.size
+                afterId = ids.last()
             }
             return stale
         }
@@ -1367,16 +1449,16 @@ object SourceImporter {
         // Progress is emitted during the whole write (Saving,
         // then Verifying), so the bar never stands still at 100%.
         val staleChannelIds = staleIds(
-            { l, o -> catalog.channelIdsByProfilePaged(profileId, l, o) }, keptChannelIds
+            { l, a -> catalog.channelIdsByProfileAfter(profileId, l, a) }, keptChannelIds
         )
         val staleMovieIds = staleIds(
-            { l, o -> catalog.movieIdsByProfilePaged(profileId, l, o) }, keptMovieIds
+            { l, a -> catalog.movieIdsByProfileAfter(profileId, l, a) }, keptMovieIds
         )
         val staleSeriesIds = staleIds(
-            { l, o -> catalog.seriesIdsByProfilePaged(profileId, l, o) }, keptSeriesIds
+            { l, a -> catalog.seriesIdsByProfileAfter(profileId, l, a) }, keptSeriesIds
         )
         val staleEpisodeIds = staleIds(
-            { l, o -> catalog.episodeIdsByProfilePaged(profileId, l, o) }, keptEpisodeIds
+            { l, a -> catalog.episodeIdsByProfileAfter(profileId, l, a) }, keptEpisodeIds
         )
         // Provider packages this profile lost, per kind.
         val stalePackageIds = existingPkgs
@@ -1401,6 +1483,7 @@ object SourceImporter {
         writeTotal = writeTotal.coerceAtLeast(1)
         var writeDone = 0
         fun emitSaving() {
+            touchProgress()
             onProgress(ImportProgress.Saving(writeDone, writeTotal))
         }
         suspend fun step(block: suspend () -> Unit) {

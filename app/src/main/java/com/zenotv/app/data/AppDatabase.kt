@@ -516,6 +516,13 @@ interface CatalogDao {
     @Query("SELECT id FROM channels WHERE profileId = :profileId ORDER BY id ASC LIMIT :limit OFFSET :offset")
     suspend fun channelIdsByProfilePaged(profileId: String, limit: Int, offset: Int): List<String>
 
+    // Keyset pages for the stale sweep (v1.0.6): OFFSET pages
+    // re-scan from the start on every page (O(n²) — ~19 s on a
+    // 150 000-row library in simulation); resuming after the last
+    // id seen keeps the sweep linear.
+    @Query("SELECT id FROM channels WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun channelIdsByProfileAfter(profileId: String, limit: Int, afterId: String): List<String>
+
     /** Highest stored channel sortOrder in a package (-1 when empty). */
     @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM channels WHERE packageId = :packageId")
     suspend fun maxChannelSortOrder(packageId: String): Int
@@ -589,6 +596,10 @@ interface CatalogDao {
     // Stale sweep (v1.0.5): id-only pages, see [channelIdsByProfilePaged].
     @Query("SELECT id FROM movies WHERE profileId = :profileId ORDER BY id ASC LIMIT :limit OFFSET :offset")
     suspend fun movieIdsByProfilePaged(profileId: String, limit: Int, offset: Int): List<String>
+
+    // Keyset pages for the stale sweep (v1.0.6), see [channelIdsByProfileAfter].
+    @Query("SELECT id FROM movies WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun movieIdsByProfileAfter(profileId: String, limit: Int, afterId: String): List<String>
 
     /** Highest stored movie sortOrder in a package (-1 when empty). */
     @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM movies WHERE packageId = :packageId")
@@ -691,6 +702,10 @@ interface CatalogDao {
     @Query("SELECT id FROM series WHERE profileId = :profileId ORDER BY id ASC LIMIT :limit OFFSET :offset")
     suspend fun seriesIdsByProfilePaged(profileId: String, limit: Int, offset: Int): List<String>
 
+    // Keyset pages for the stale sweep (v1.0.6), see [channelIdsByProfileAfter].
+    @Query("SELECT id FROM series WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun seriesIdsByProfileAfter(profileId: String, limit: Int, afterId: String): List<String>
+
     /** Highest stored series sortOrder in a package (-1 when empty). */
     @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM series WHERE packageId = :packageId")
     suspend fun maxSeriesSortOrder(packageId: String): Int
@@ -771,6 +786,13 @@ interface CatalogDao {
             "WHERE s.profileId = :profileId ORDER BY e.id ASC LIMIT :limit OFFSET :offset"
     )
     suspend fun episodeIdsByProfilePaged(profileId: String, limit: Int, offset: Int): List<String>
+
+    // Keyset pages for the stale sweep (v1.0.6), see [channelIdsByProfileAfter].
+    @Query(
+        "SELECT e.id FROM episodes e JOIN series s ON s.id = e.seriesId " +
+            "WHERE s.profileId = :profileId AND e.id > :afterId ORDER BY e.id ASC LIMIT :limit"
+    )
+    suspend fun episodeIdsByProfileAfter(profileId: String, limit: Int, afterId: String): List<String>
 
     @Query("DELETE FROM episodes WHERE seriesId IN (SELECT id FROM series WHERE profileId = :profileId)")
     suspend fun deleteEpisodesByProfile(profileId: String)

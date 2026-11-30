@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
@@ -28,6 +31,7 @@ import com.zenotv.app.data.SourceImporter
 import com.zenotv.app.data.SourceType
 import com.zenotv.app.report.ErrorReporter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -59,6 +63,22 @@ class AddListActivity : FullScreenActivity() {
          * message ever reaches this screen again, it cannot flood it.
          */
         const val MAX_ERROR_CHARS = 300
+
+        /**
+         * Stall watchdog (v1.0.6): while an import is running, a
+         * progress emission must arrive at least this often. The
+         * v1.0.5 import froze at «Chargement… 41800 / 150429»
+         * with no crash and no Failed — the user sat on the
+         * loading page for ever. 45 s is far above any legitimate
+         * gap (a 1000-entry batch takes seconds; the importer
+         * heartbeats at least every 1000 scanned lines), and far
+         * below «for ever». The watchdog starts on the FIRST
+         * progress emission on purpose: the download before it
+         * emits nothing and is bounded by OkHttp's own timeouts,
+         * so a slow download must never trip it.
+         */
+        const val IMPORT_STALL_MS = 45_000L
+        private const val WATCHDOG_CHECK_MS = 10_000L
     }
 
     private enum class Method { M3U, M3U8, FILE }
@@ -68,6 +88,76 @@ class AddListActivity : FullScreenActivity() {
     private var pickedFileUri: Uri? = null
     private var pickedFileName: String? = null
     private var importing = false
+
+    /**
+     * Stall watchdog state (v1.0.6 — see IMPORT_STALL_MS).
+     * [importJob] is the running import coroutine (cancelled
+     * when the watchdog fires); [lastImportProgressMs] is the
+     * last proof of life from the importer; [lastImportLoaded] /
+     * [lastImportTotal] are the last counts shown, so the stall
+     * message can say exactly where it stopped.
+     */
+    private var importJob: Job? = null
+    private val importWatchdogHandler = Handler(Looper.getMainLooper())
+    private var watchdogStarted = false
+    private var watchdogFired = false
+    private var lastImportProgressMs = 0L
+    private var lastImportLoaded = 0
+    private var lastImportTotal = 0
+    private val importWatchdogRunnable = object : Runnable {
+        override fun run() {
+            if (!importing) return
+            if (SystemClock.elapsedRealtime() - lastImportProgressMs > IMPORT_STALL_MS) {
+                onImportStalled()
+                return
+            }
+            importWatchdogHandler.postDelayed(this, WATCHDOG_CHECK_MS)
+        }
+    }
+
+    private fun startImportWatchdog() {
+        watchdogFired = false
+        watchdogStarted = true
+        lastImportProgressMs = SystemClock.elapsedRealtime()
+        importWatchdogHandler.removeCallbacks(importWatchdogRunnable)
+        importWatchdogHandler.postDelayed(importWatchdogRunnable, WATCHDOG_CHECK_MS)
+    }
+
+    private fun stopImportWatchdog() {
+        watchdogStarted = false
+        importWatchdogHandler.removeCallbacks(importWatchdogRunnable)
+    }
+
+    /**
+     * The import proved nothing for IMPORT_STALL_MS: stop
+     * standing on the loading page. Cancel the import (its
+     * transaction rolls back; the orphan profile is deleted by
+     * the importer's Failed path / the startup sweep), show a
+     * clear French message with the last counts, and offer a
+     * retry from this same screen. Runs on the main thread, so
+     * it fires even while the import thread itself is stuck.
+     */
+    private fun onImportStalled() {
+        if (!importing) return
+        watchdogFired = true
+        importing = false
+        importJob?.cancel()
+        importJob = null
+        stopImportWatchdog()
+        ErrorReporter.setPhase("add-list")
+        hideLoadingOverlay()
+        addButton.isEnabled = true
+        addButton.setText(R.string.ui_retry)
+        errorText.visibility = View.VISIBLE
+        errorText.text = getString(
+            R.string.ui_error_import,
+            if (lastImportTotal > 0) {
+                getString(R.string.import_stalled, lastImportLoaded, lastImportTotal)
+            } else {
+                getString(R.string.import_stalled_unknown)
+            }
+        )
+    }
 
     private lateinit var nameField: EditText
     private lateinit var urlField: EditText
@@ -181,6 +271,12 @@ class AddListActivity : FullScreenActivity() {
     }
 
     override fun firstFocusableView(): View = methodsList
+
+    override fun onDestroy() {
+        // v1.0.6: never leak the watchdog callbacks past this screen.
+        stopImportWatchdog()
+        super.onDestroy()
+    }
 
     override fun onResume() {
         super.onResume()
@@ -307,6 +403,24 @@ class AddListActivity : FullScreenActivity() {
         onDone: (SourceImporter.ImportProgress.Done) -> Unit
     ) {
         runOnUiThread {
+            // v1.0.6 — proof of life for the stall watchdog: ANY
+            // emission (even with unchanged counts — the
+            // importer's heartbeat) resets the timer. The
+            // watchdog starts here, on the first emission, so a
+            // slow download (no emissions, OkHttp timeouts) can
+            // never trip it.
+            lastImportProgressMs = SystemClock.elapsedRealtime()
+            if (p is SourceImporter.ImportProgress.Loading) {
+                lastImportLoaded = p.loaded
+                lastImportTotal = p.total
+            }
+            if (p is SourceImporter.ImportProgress.Discovered) {
+                lastImportTotal = p.counts.itemsTotal
+            }
+            if (p is SourceImporter.ImportProgress.Discovering) {
+                lastImportLoaded = p.scanned
+            }
+            if (importing && !watchdogStarted) startImportWatchdog()
             when (p) {
                 is SourceImporter.ImportProgress.Discovering -> {
                     overlayCounts.visibility = View.VISIBLE
@@ -357,6 +471,8 @@ class AddListActivity : FullScreenActivity() {
                     // never opens on partial content.
                     if (!p.exactMatch) {
                         importing = false
+                        importJob = null
+                        stopImportWatchdog()
                         ErrorReporter.setPhase("add-list")
                         hideLoadingOverlay()
                         addButton.isEnabled = true
@@ -372,6 +488,8 @@ class AddListActivity : FullScreenActivity() {
                     overlayProgress.isIndeterminate = false
                     overlayProgress.progress = overlayProgress.max
                     importing = false
+                    importJob = null
+                    stopImportWatchdog()
                     lifecycleScope.launch(Dispatchers.IO) {
                         try {
                             if (edit != null && editUrl != null) {
@@ -400,17 +518,26 @@ class AddListActivity : FullScreenActivity() {
                 }
                 is SourceImporter.ImportProgress.Failed -> {
                     importing = false
+                    importJob = null
+                    stopImportWatchdog()
                     ErrorReporter.setPhase("add-list")
                     hideLoadingOverlay()
                     addButton.isEnabled = true
                     addButton.setText(R.string.ui_retry)
-                    errorText.visibility = View.VISIBLE
-                    // Defensive cap: even a long message can never
-                    // flood this screen (see MAX_ERROR_CHARS).
-                    errorText.text = getString(
-                        R.string.ui_error_import,
-                        p.message.take(MAX_ERROR_CHARS)
-                    )
+                    // v1.0.6: when the watchdog already fired, its
+                    // message (with the exact stall point) stays —
+                    // the late Failed from the cancelled import
+                    // must not overwrite it with a generic text.
+                    // The orphan-profile cleanup below still runs.
+                    if (!watchdogFired) {
+                        errorText.visibility = View.VISIBLE
+                        // Defensive cap: even a long message can never
+                        // flood this screen (see MAX_ERROR_CHARS).
+                        errorText.text = getString(
+                            R.string.ui_error_import,
+                            p.message.take(MAX_ERROR_CHARS)
+                        )
+                    }
                     // Stay on this screen with the error: never open
                     // Live TV after a failed import.
                     onFailed?.invoke()
@@ -448,7 +575,7 @@ class AddListActivity : FullScreenActivity() {
                 }
             }) { importFinished(it) }
         }
-        lifecycleScope.launch {
+        importJob = lifecycleScope.launch {
             val db = AppDatabase.get(this@AddListActivity)
             if (edit != null) {
                 // Edit = re-import into the SAME profile: no new
@@ -512,7 +639,7 @@ class AddListActivity : FullScreenActivity() {
                 }
             }) { importFinished(it) }
         }
-        lifecycleScope.launch {
+        importJob = lifecycleScope.launch {
             val db = AppDatabase.get(this@AddListActivity)
             if (edit != null) {
                 SourceImporter.importLocalM3u(
