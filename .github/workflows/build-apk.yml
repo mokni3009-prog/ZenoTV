@@ -87,25 +87,30 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
 
       - name: Publish release
-        # v1.0.2 (coach's order 2026-11-30: build on GitHub, publish the
-        # Release like v1.0.0): publish ONLY the universal APK
-        # (arm64-v8a + armeabi-v7a in one file — 64-bit and 32-bit) so
-        # the same download works on every phone, tablet and TV box.
-        # The per-ABI splits stay as CI artifacts.
+        # v1.0.3 (coach's direct order 2026-11-30: accept HTTP 884):
+        # publish ONLY the universal APK (arm64-v8a + armeabi-v7a in
+        # one file — 64-bit and 32-bit) so the same download works on
+        # every phone, tablet and TV box. The per-ABI splits stay as
+        # CI artifacts.
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.2
-          name: Zeno TV v1.0.2
+          tag_name: v1.0.3
+          name: Zeno TV v1.0.3
           body: |
-            Zeno TV v1.0.2 — no restriction on servers + demo removed.
+            Zeno TV v1.0.3 — HTTP 884 accepted + clearer error messages.
 
-            - Cleartext (HTTP) allowed for every server: playlist fetches
-              and live streams now accept http:// as well as https:// —
-              no more «CLEARTEXT communication … not permitted by network
-              security policy» on HTTP servers.
-            - The «▶ Démo» button and all demo content are removed from
-              the real app (the demo stays only in the interactive
-              prototype). The app now shows only the user's own lists.
+            - HTTP 884 is now accepted: some provider servers answer
+              the M3U export (`get.php`) with the non-standard status
+              884 while the body IS a valid playlist — the app now
+              reads and imports that body as a list, exactly like a
+              2xx answer. If the 884 body is not a valid list, the
+              clear French error («Liste vide…» / «Liste illisible…»)
+              is shown instead — no crash, no empty screen.
+            - Clearer load errors: when a server refuses the list
+              with another HTTP status, the error now shows the code
+              plus a short excerpt of the server's answer, so the
+              cause is visible at a glance. The excerpt is shown on
+              screen only and is never sent in error reports.
             - Same permanent signing key, same permissions, targetSdk 36.
 
             Universal APK: arm64-v8a + armeabi-v7a in one file — the

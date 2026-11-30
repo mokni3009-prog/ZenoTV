@@ -410,6 +410,18 @@ interface CatalogDao {
     )
     suspend fun deletePackagesNotIn(profileId: String, kind: String, keepIds: List<String>)
 
+    // Chunked deletes by EXPLICIT ids (v1.0.3): the importer deletes
+    // exactly the stale ids it computed (kept ∪ stale == all rows),
+    // ≤500 ids per statement. NEVER pass a ~150 000-id keep list to
+    // a NOT IN query — SQLite allows at most 999 variables (API 28)
+    // / 32766, and 2026-11-30 proved it fails with
+    // "too many SQL variables" ("Échec du chargement : too many SQL
+    // variables … DELETE FROM channels WHERE profileId = ? AND id
+    // NOT IN …"). The *NotIn methods above are kept for callers
+    // with small lists only; the import path must not use them.
+    @Query("DELETE FROM packages WHERE id IN (:ids)")
+    suspend fun deletePackagesByIds(ids: List<String>)
+
     // -- channels --
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChannel(channel: ChannelEntity)
@@ -452,6 +464,9 @@ interface CatalogDao {
 
     @Query("DELETE FROM channels WHERE profileId = :profileId AND id NOT IN (:keepIds)")
     suspend fun deleteChannelsNotIn(profileId: String, keepIds: List<String>)
+
+    @Query("DELETE FROM channels WHERE id IN (:ids)")
+    suspend fun deleteChannelsByIds(ids: List<String>)
 
     // Channels carry no resume columns (BUILD_SPEC §2: a channel
     // has only lastPlayedAt — resume lives on movies / series /
@@ -502,6 +517,9 @@ interface CatalogDao {
     @Query("DELETE FROM movies WHERE profileId = :profileId AND id NOT IN (:keepIds)")
     suspend fun deleteMoviesNotIn(profileId: String, keepIds: List<String>)
 
+    @Query("DELETE FROM movies WHERE id IN (:ids)")
+    suspend fun deleteMoviesByIds(ids: List<String>)
+
     @Query(
         "UPDATE movies SET resumePositionSec = :posSec, resumePercent = :percent, " +
             "markedSeen = :seen, updatedAt = :now WHERE id = :id"
@@ -551,6 +569,9 @@ interface CatalogDao {
     @Query("DELETE FROM series WHERE profileId = :profileId AND id NOT IN (:keepIds)")
     suspend fun deleteSeriesNotIn(profileId: String, keepIds: List<String>)
 
+    @Query("DELETE FROM series WHERE id IN (:ids)")
+    suspend fun deleteSeriesByIds(ids: List<String>)
+
     @Query(
         "UPDATE series SET resumePositionSec = :posSec, resumePercent = :percent, " +
             "markedSeen = :seen, updatedAt = :now WHERE id = :id"
@@ -598,6 +619,9 @@ interface CatalogDao {
 
     @Query("DELETE FROM episodes WHERE seriesId = :seriesId AND id NOT IN (:keepIds)")
     suspend fun deleteEpisodesNotIn(seriesId: String, keepIds: List<String>)
+
+    @Query("DELETE FROM episodes WHERE id IN (:ids)")
+    suspend fun deleteEpisodesByIds(ids: List<String>)
 
     @Query(
         "UPDATE episodes SET resumePositionSec = :posSec, resumePercent = :percent, " +

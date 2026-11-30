@@ -71,6 +71,15 @@ object SourceImporter {
         data class Discovering(val scanned: Int) : ImportProgress()
         data class Discovered(val counts: SourceCounts, val malformed: Int) : ImportProgress()
         data class Loading(val loaded: Int, val total: Int) : ImportProgress()
+        /**
+         * Write phase (v1.0.3): rows are being saved to Room, in
+         * batches of 500. The bar left the user at "100%" with no
+         * movement while the (long) write ran — Saving keeps it
+         * moving with its own label until verification starts.
+         */
+        data class Saving(val done: Int, val total: Int) : ImportProgress()
+        /** Verification phase (v1.0.3): counts are read back from Room. */
+        object Verifying : ImportProgress()
         data class Done(
             val counts: SourceCounts,
             val loaded: SourceCounts,
@@ -81,6 +90,96 @@ object SourceImporter {
     }
 
     private const val BATCH = 500
+
+    /**
+     * Non-standard HTTP status some Xtream-style provider servers
+     * return on `get.php` M3U export even with a VALID playlist in
+     * the body (see [importM3uUrl]). Accepted as success, per the
+     * coach's direct order. 884 is not an IANA-registered code.
+     */
+    internal const val HTTP_884_ACCEPTED = 884
+
+    /**
+     * Pure formatter for the server-error snippet shown in the UI
+     * on a failed import: first ~300 chars of the server's answer,
+     * all whitespace runs collapsed to a single space, trimmed.
+     * UI-ONLY — the result must never be sent to ErrorReporter.
+     * Pure (no Android / no OkHttp) so it is unit-testable with
+     * plain kotlinc.
+     */
+    internal fun serverErrorSnippet(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.take(300).replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * Short French failure message for the UI — NEVER the raw
+     * exception message: SQLite / network messages embed the full
+     * SQL statement (on 2026-11-30 a "too many SQL variables"
+     * message carried the whole DELETE with ~150 000 "?"
+     * placeholders and filled the screen with red "?" marks) or
+     * the URL. Only the error TYPE is logged (class name, no
+     * message, no SQL, no URL) for diagnostics. UI-only, and the
+     * import path still never calls ErrorReporter.
+     */
+    internal fun safeImportMessage(e: Exception): String {
+        android.util.Log.e("SourceImporter", "import failed: ${e.javaClass.simpleName}")
+        return when (e) {
+            is android.database.sqlite.SQLiteException ->
+                "Échec de l'enregistrement : veuillez réessayer"
+            is java.io.IOException ->
+                "Échec du chargement : vérifiez votre connexion et réessayez"
+            else -> "Échec du chargement : veuillez réessayer"
+        }
+    }
+
+    /** Reads at most [maxChars] chars of an OkHttp body (error path only). */
+    private fun readFirstChars(body: okhttp3.ResponseBody?, maxChars: Int): String {
+        if (body == null) return ""
+        return try {
+            body.charStream().use { r ->
+                val buf = CharArray(maxChars)
+                var read = 0
+                while (read < maxChars) {
+                    val n = r.read(buf, read, maxChars - read)
+                    if (n < 0) break
+                    read += n
+                }
+                String(buf, 0, read)
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Peeks at the first chars of a [BufferedReader] WITHOUT consuming
+     * it (mark/reset): the snippet for a failed 884 import. Returns
+     * "" when the stream is empty or the peek fails. The caller must
+     * pass a reader that supports marking (the import reader does).
+     */
+    private fun peekSnippet(reader: BufferedReader): String {
+        return try {
+            reader.mark(512)
+            val buf = CharArray(400)
+            var read = 0
+            while (read < buf.size) {
+                val n = reader.read(buf, read, buf.size - read)
+                if (n < 0) break
+                read += n
+            }
+            try {
+                reader.reset()
+            } catch (_: Exception) {
+                // Reset failed: the peeked chars are lost to the
+                // parser — report no snippet rather than crash.
+                return ""
+            }
+            serverErrorSnippet(String(buf, 0, read))
+        } catch (_: Exception) {
+            ""
+        }
+    }
 
     private val http = OkHttpClient.Builder()
         .addInterceptor(VlcUserAgent.userAgentInterceptor())
@@ -98,7 +197,35 @@ object SourceImporter {
     // Primary API — import into an existing profile
     // ------------------------------------------------------------------
 
-    /** m3u list from a URL (streamed — never held whole in memory). */
+    /** m3u list from a URL (streamed — never held whole in memory).
+     *
+     * HTTP 884 (v1.0.3 — coach's direct order «خلي التطبيق يقبل
+     * http 884»): 884 is NOT a standard HTTP code (absent from the
+     * IANA registry); it is a custom code returned by some Xtream-style
+     * provider servers on `get.php?...&type=m3u_plus&output=m3u8`
+     * even when the body IS a valid playlist (documented: IPTV-Player
+     * CLAUDE.md — «one returns a bare HTTP 884 for it regardless of
+     * User-Agent while player_api.php answers normally»; VodMax /
+     * kensat report the same 884). The request DID reach the server,
+     * so the VLC User-Agent (rule 12-ب) and DNS-over-HTTPS (rule 12-ج)
+     * are exonerated and unchanged, and the protocol-correct route
+     * (player_api.php / Xtream API) stays forbidden — Xtream is
+     * permanently removed by the coach's standing order. So 884 is
+     * treated as SUCCESS here: the body is read and parsed as a list
+     * through the exact same [importReader] path as any 2xx answer.
+     * If the 884 body does not parse as a list, the failure message
+     * still shows the code and a short excerpt of the server's
+     * answer — «HTTP 884 — <excerpt>», or «HTTP 884 — réponse vide
+     * du serveur» for a bare 884 (coach's order 2026-11-30 11:25:
+     * he wants to see what the server said) — so the 884 code is
+     * ALWAYS visible in the message. Same privacy rule: UI-only,
+     * never sent to ErrorReporter.
+     *
+     * Privacy (strict): the server-error snippet below is shown in
+     * the UI ONLY (via [ImportProgress.Failed] → errorText). It is
+     * NEVER sent to ErrorReporter — there is no ErrorReporter call
+     * anywhere on the import path, and none must ever be added here.
+     */
     suspend fun importM3uUrl(
         profileId: String, url: String, db: AppDatabase,
         onProgress: (ImportProgress) -> Unit
@@ -110,8 +237,11 @@ object SourceImporter {
         val req = Request.Builder().url(url).build()
         try {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    onProgress(ImportProgress.Failed("HTTP ${resp.code}"))
+                if (!resp.isSuccessful && resp.code != HTTP_884_ACCEPTED) {
+                    val snippet = serverErrorSnippet(readFirstChars(resp.body, 400))
+                    val msg = if (snippet.isEmpty()) "HTTP ${resp.code}"
+                    else "HTTP ${resp.code} — $snippet"
+                    onProgress(ImportProgress.Failed(msg))
                     return@withContext null
                 }
                 val reader = resp.body?.byteStream()?.bufferedReader()
@@ -119,10 +249,20 @@ object SourceImporter {
                         onProgress(ImportProgress.Failed("Réponse vide du serveur"))
                         return@withContext null
                     }
-                importReader(profileId, url, reader, db, onProgress)
+                // 884 only: peek at the first chars (mark/reset, the
+                // stream is NOT consumed) so that, if the body turns
+                // out not to be a list, the failure message can show
+                // the 884 code + the server's own words (coach's
+                // order 2026-11-30 11:25). 2xx answers keep the plain
+                // «Liste vide / illisible» messages.
+                var httpFailure: Pair<Int, String>? = null
+                if (resp.code == HTTP_884_ACCEPTED) {
+                    httpFailure = HTTP_884_ACCEPTED to peekSnippet(reader)
+                }
+                importReader(profileId, url, reader, db, onProgress, httpFailure)
             }
         } catch (e: Exception) {
-            onProgress(ImportProgress.Failed(e.message ?: "network"))
+            onProgress(ImportProgress.Failed(safeImportMessage(e)))
             null
         }
     }
@@ -152,10 +292,19 @@ object SourceImporter {
                     }
             }
         } catch (e: Exception) {
-            onProgress(ImportProgress.Failed(e.message ?: "file"))
+            android.util.Log.e("SourceImporter", "local import read failed: ${e.javaClass.simpleName}")
+            onProgress(ImportProgress.Failed("Impossible de lire le fichier"))
             return@withContext null
         }
-        importReader(profileId, uri.toString(), reader, db, onProgress)
+        try {
+            importReader(profileId, uri.toString(), reader, db, onProgress)
+        } catch (e: Exception) {
+            // Parse / load failures must land on the Failed path
+            // (back to the add-list screen with a short message),
+            // never escape as an uncaught exception.
+            onProgress(ImportProgress.Failed(safeImportMessage(e)))
+            null
+        }
     }
 
     // The old create-then-import overloads were removed in the
@@ -172,7 +321,8 @@ object SourceImporter {
 
     private suspend fun importReader(
         profileId: String, sourceRef: String, reader: BufferedReader,
-        db: AppDatabase, onProgress: (ImportProgress) -> Unit
+        db: AppDatabase, onProgress: (ImportProgress) -> Unit,
+        httpFailure: Pair<Int, String>? = null
     ): ImportResult? {
         // Phase 1 — DISCOVERY: parse the whole list, count exactly.
         val parsed = M3uParser.parse(reader) { scanned ->
@@ -199,7 +349,15 @@ object SourceImporter {
                 // A real failure: show a clear error and STOP here.
                 // Nothing is stored, no profile is left with zero
                 // items, and the UI never opens an empty Live TV.
-                val msg = if (parsed.malformedLines > 0) {
+                // 884 case (coach's order 2026-11-30 11:25): the code
+                // + the server's own words are ALWAYS shown, so the
+                // coach sees what the server said. The snippet is
+                // UI-only and is never sent to ErrorReporter.
+                val msg = if (httpFailure != null) {
+                    val (code, snippet) = httpFailure
+                    if (snippet.isNotEmpty()) "HTTP $code — $snippet"
+                    else "HTTP $code — réponse vide du serveur"
+                } else if (parsed.malformedLines > 0) {
                     "Liste illisible : ${parsed.malformedLines} entrée(s) sans adresse, " +
                         "aucune chaîne trouvée"
                 } else {
@@ -241,7 +399,7 @@ object SourceImporter {
                 loadIntoProfile(db, profileId, entries, discovered, onProgress)
             }
         } catch (e: Exception) {
-            onProgress(ImportProgress.Failed(e.message ?: "import"))
+            onProgress(ImportProgress.Failed(safeImportMessage(e)))
             return null
         }
         onProgress(ImportProgress.Done(discovered, loaded, parsed.malformedLines, true))
@@ -366,6 +524,12 @@ object SourceImporter {
         val deletedIds = mutableSetOf<String>()
         var channelNumber = 0
         var processed = 0
+        // What the 150 429 counter means (v1.0.3): totalItems is the
+        // number of ENTRIES = channels + films + INDIVIDUAL EPISODES
+        // (every S01E01 line is one entry). It is the amount of work
+        // being done, so Loading shows it. The FINAL counts shown
+        // (Done / toast) are the GROUPED ones: series count as one
+        // series row each, not as episode entries.
         val totalItems = entries.size
 
         // Origin order inside each package (for originSortOrder).
@@ -517,7 +681,30 @@ object SourceImporter {
         }
         onProgress(ImportProgress.Loading(processed, totalItems))
 
-        // ---- write (batched) ----
+        // ---- write (batched) + deletes (chunked, profile-scoped) ----
+        //
+        // v1.0.3 — the 2026-11-30 stall + "too many SQL variables":
+        // the write phase ran with NO progress after the last
+        // Loading(150429, 150429), and then a single
+        // `DELETE ... NOT IN (:keepIds)` with ~150 000 placeholders
+        // exceeded SQLite's variable limit (999 on API 28 / 32766
+        // max) and failed. Two fixes:
+        //
+        // 1. Deletes remove EXACTLY the stale ids, computed from this
+        //    profile's own matching queues (kept ∪ stale == every row
+        //    that existed at import start, so this removes precisely
+        //    what NOT IN removed), via the *ByIds DAO methods with
+        //    `IN (:ids)`, chunked to ≤500 ids per statement. A NOT IN
+        //    list must NEVER be chunked: `NOT IN (chunk1)` would
+        //    delete the rows of every other chunk. The delete-all-by-
+        //    profile branch is kept ONLY when the kept set is empty
+        //    (no placeholders — safe). Every delete here is scoped
+        //    to the profile being imported — no other profile's rows
+        //    are ever touched (coach's standing rule: adding a new
+        //    list never deletes the old lists).
+        //
+        // 2. Progress is emitted during the whole write (Saving,
+        //    then Verifying), so the bar never stands still at 100%.
         // Existing provider packages keep their stored order; only
         // refresh originSortOrder for packages seen in this import.
         for (pkg in existingPkgs) {
@@ -528,59 +715,138 @@ object SourceImporter {
                 }
             }
         }
-        pkgUpserts.chunked(BATCH).forEach { catalog.upsertPackages(it) }
-        channelUpserts.chunked(BATCH).forEach { catalog.upsertChannels(it) }
-        movieUpserts.chunked(BATCH).forEach { catalog.upsertMovies(it) }
-        seriesUpserts.chunked(BATCH).forEach { catalog.upsertSeriesList(it) }
-        episodeUpserts.chunked(BATCH).forEach { catalog.upsertEpisodes(it) }
+        // Stale rows: leftovers of the matching queues (this profile only).
+        val staleChannelIds = channelQueue.values.flatten().map { it.id }
+        val staleMovieIds = movieQueue.values.flatten().map { it.id }
+        val staleSeriesIds = seriesQueue.values.flatten().map { it.id }
+        // Episodes, split by series: stale episodes of kept series
+        // vs. episodes of removed series (deleted explicitly before
+        // their series rows; the FK CASCADE would also remove them).
+        val staleEpisodesOfKeptSeries: Map<String, List<String>> =
+            keptSeriesIds.associateWith { seriesId ->
+                episodeQueues[seriesId]?.values?.flatten().orEmpty().map { it.id }
+            }
+        val staleEpisodesOfRemovedSeries: List<String> = episodeQueues
+            .filterKeys { it !in keptSeriesIds }
+            .values.flatMap { it.values.flatten() }.map { it.id }
+        val staleEpisodeIds =
+            staleEpisodesOfKeptSeries.values.flatten() + staleEpisodesOfRemovedSeries
+        // Episodes of kept series, grouped ONCE (filtering
+        // episodeUpserts per series inside the loop was
+        // O(series × episodes) — minutes on a big series list).
+        val episodesBySeriesUpsert = episodeUpserts.groupBy { it.seriesId }
+        // Provider packages this profile lost, per kind.
+        val stalePackageIdsByKind: Map<String, List<String>> =
+            PackageKind.values().associate { kind ->
+                kind.name to existingPkgs
+                    .filter { it.kind == kind.name && !it.userCreated && it.id !in keptPackageIds }
+                    .map { it.id }
+            }
+        // Kept provider packages per kind (for the empty-kept branch).
+        val keptPackageIdsByKind: Map<String, List<String>> =
+            PackageKind.values().associate { kind ->
+                val keptForKind = existingPkgs
+                    .filter { it.kind == kind.name && !it.userCreated && it.id in keptPackageIds }
+                    .map { it.id } + pkgUpserts
+                    .filter { it.kind == kind.name }
+                    .map { it.id }
+                kind.name to keptForKind
+            }
+        // Favorites of removed items go with them (chunked below).
+        deletedIds.addAll(staleChannelIds + staleMovieIds + staleSeriesIds + staleEpisodeIds)
+
+        fun chunks(n: Int): Int = (n + BATCH - 1) / BATCH
+        var writeTotal = chunks(pkgUpserts.size) + chunks(channelUpserts.size) +
+            chunks(movieUpserts.size) + chunks(seriesUpserts.size) +
+            chunks(episodeUpserts.size) + chunks(deletedIds.size)
+        writeTotal += if (keptChannelIds.isEmpty()) 1 else chunks(staleChannelIds.size)
+        writeTotal += if (keptMovieIds.isEmpty()) 1 else chunks(staleMovieIds.size)
+        var episodeSteps = 0
+        for (seriesId in keptSeriesIds) {
+            val keptEp = episodesBySeriesUpsert[seriesId].orEmpty()
+            episodeSteps += if (keptEp.isEmpty()) 1
+            else chunks(staleEpisodesOfKeptSeries[seriesId].orEmpty().size)
+        }
+        episodeSteps += chunks(staleEpisodesOfRemovedSeries.size)
+        writeTotal += episodeSteps
+        writeTotal += if (keptSeriesIds.isEmpty()) 1 else chunks(staleSeriesIds.size)
+        for (kind in PackageKind.values()) {
+            val keptForKind = keptPackageIdsByKind[kind.name].orEmpty()
+            val stalePkgs = stalePackageIdsByKind[kind.name].orEmpty()
+            writeTotal += if (keptForKind.isEmpty()) {
+                existingPkgs.count { it.kind == kind.name && !it.userCreated }
+            } else chunks(stalePkgs.size)
+        }
+        writeTotal = writeTotal.coerceAtLeast(1)
+        var writeDone = 0
+        fun emitSaving() {
+            onProgress(ImportProgress.Saving(writeDone, writeTotal))
+        }
+        suspend fun step(block: suspend () -> Unit) {
+            block()
+            writeDone++
+            emitSaving()
+        }
+        emitSaving()
+        for (batch in pkgUpserts.chunked(BATCH)) step { catalog.upsertPackages(batch) }
+        for (batch in channelUpserts.chunked(BATCH)) step { catalog.upsertChannels(batch) }
+        for (batch in movieUpserts.chunked(BATCH)) step { catalog.upsertMovies(batch) }
+        for (batch in seriesUpserts.chunked(BATCH)) step { catalog.upsertSeriesList(batch) }
+        for (batch in episodeUpserts.chunked(BATCH)) step { catalog.upsertEpisodes(batch) }
 
         // ---- delete what the provider removed (favorites go with it) ----
-        for (queue in channelQueue.values) for (c in queue) deletedIds += c.id
-        for (queue in movieQueue.values) for (m in queue) deletedIds += m.id
-        for (queue in seriesQueue.values) for (s in queue) deletedIds += s.id
-        for ((_, map) in episodeQueues) for (queue in map.values) {
-            for (e in queue) deletedIds += e.id
-        }
-        if (deletedIds.isNotEmpty()) favorites.deleteByIds(deletedIds.toList())
-        if (keptChannelIds.isNotEmpty()) {
-            catalog.deleteChannelsNotIn(profileId, keptChannelIds.toList())
+        for (ids in deletedIds.toList().chunked(BATCH)) step { favorites.deleteByIds(ids) }
+        if (keptChannelIds.isEmpty()) {
+            step { catalog.deleteChannelsByProfile(profileId) }
         } else {
-            catalog.deleteChannelsByProfile(profileId)
+            for (ids in staleChannelIds.chunked(BATCH)) step { catalog.deleteChannelsByIds(ids) }
         }
-        if (keptMovieIds.isNotEmpty()) {
-            catalog.deleteMoviesNotIn(profileId, keptMovieIds.toList())
+        if (keptMovieIds.isEmpty()) {
+            step { catalog.deleteMoviesByProfile(profileId) }
         } else {
-            catalog.deleteMoviesByProfile(profileId)
+            for (ids in staleMovieIds.chunked(BATCH)) step { catalog.deleteMoviesByIds(ids) }
         }
-        if (keptSeriesIds.isNotEmpty()) {
-            catalog.deleteSeriesNotIn(profileId, keptSeriesIds.toList())
-        } else {
-            catalog.deleteSeriesByProfile(profileId)
-        }
-        // Episodes of kept series that were not in this import.
+        // Episodes first (FK to series), then the series rows.
         for (seriesId in keptSeriesIds) {
-            val kept = episodeUpserts.filter { it.seriesId == seriesId }.map { it.id }
-            if (kept.isNotEmpty()) catalog.deleteEpisodesNotIn(seriesId, kept)
-            else catalog.deleteEpisodesBySeries(seriesId)
+            val keptEp = episodesBySeriesUpsert[seriesId].orEmpty()
+            if (keptEp.isEmpty()) {
+                step { catalog.deleteEpisodesBySeries(seriesId) }
+            } else {
+                for (ids in staleEpisodesOfKeptSeries[seriesId].orEmpty().chunked(BATCH)) {
+                    step { catalog.deleteEpisodesByIds(ids) }
+                }
+            }
+        }
+        for (ids in staleEpisodesOfRemovedSeries.chunked(BATCH)) {
+            step { catalog.deleteEpisodesByIds(ids) }
+        }
+        if (keptSeriesIds.isEmpty()) {
+            step { catalog.deleteSeriesByProfile(profileId) }
+        } else {
+            for (ids in staleSeriesIds.chunked(BATCH)) step { catalog.deleteSeriesByIds(ids) }
         }
         // Provider packages not seen in this import are deleted.
         // User packages are never deleted by an import.
         for (kind in PackageKind.values()) {
-            val keptForKind = existingPkgs
-                .filter { it.kind == kind.name && !it.userCreated && it.id in keptPackageIds }
-                .map { it.id } + pkgUpserts
-                .filter { it.kind == kind.name }
-                .map { it.id }
-            if (keptForKind.isNotEmpty()) {
-                catalog.deletePackagesNotIn(profileId, kind.name, keptForKind)
-            } else {
+            val keptForKind = keptPackageIdsByKind[kind.name].orEmpty()
+            val stalePkgs = stalePackageIdsByKind[kind.name].orEmpty()
+            if (keptForKind.isEmpty()) {
                 for (pkg in existingPkgs) {
                     if (pkg.kind == kind.name && !pkg.userCreated) {
-                        catalog.deletePackage(pkg.id)
+                        step { catalog.deletePackage(pkg.id) }
                     }
                 }
+            } else {
+                for (ids in stalePkgs.chunked(BATCH)) step { catalog.deletePackagesByIds(ids) }
             }
         }
+        // Clamp: the bar must reach the end of the saving phase even
+        // if a step count above was off by one.
+        if (writeDone < writeTotal) {
+            writeDone = writeTotal
+            emitSaving()
+        }
+        onProgress(ImportProgress.Verifying)
 
         // ---- verification (inside the transaction): counts must match ----
         // Packages are counted provider-only: user packages are not

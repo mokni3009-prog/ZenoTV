@@ -49,6 +49,14 @@ class AddListActivity : FullScreenActivity() {
     companion object {
         const val EXTRA_EDIT_SOURCE_ID = "edit_source_id"
         const val EXTRA_FROM_PROFILE = "from_profile"
+        /**
+         * Defensive cap (v1.0.3): no error text shown on this screen
+         * may exceed 300 chars. A raw SQLite message once carried
+         * the whole DELETE statement with ~150 000 "?" placeholders
+         * and filled the screen with red "?" marks — even if a long
+         * message ever reaches this screen again, it cannot flood it.
+         */
+        const val MAX_ERROR_CHARS = 300
     }
 
     private enum class Method { M3U, M3U8, FILE }
@@ -314,6 +322,20 @@ class AddListActivity : FullScreenActivity() {
                     overlayCounts.visibility = View.VISIBLE
                     overlayCounts.text = getString(R.string.import_loading, p.loaded, p.total)
                 }
+                is SourceImporter.ImportProgress.Saving -> {
+                    // Write phase (v1.0.3): the bar moves again with
+                    // its own label instead of standing at 100%.
+                    overlayProgress.isIndeterminate = false
+                    overlayProgress.max = p.total.coerceAtLeast(1)
+                    overlayProgress.progress = p.done
+                    overlayCounts.visibility = View.VISIBLE
+                    overlayCounts.text = getString(R.string.import_saving, p.done, p.total)
+                }
+                is SourceImporter.ImportProgress.Verifying -> {
+                    overlayProgress.isIndeterminate = true
+                    overlayCounts.visibility = View.VISIBLE
+                    overlayCounts.text = getString(R.string.import_verifying)
+                }
                 is SourceImporter.ImportProgress.Done -> {
                     // v1.0.2 verification gate (coach's order): the app
                     // leaves the loading page ONLY when the load is
@@ -341,21 +363,28 @@ class AddListActivity : FullScreenActivity() {
                     overlayProgress.progress = overlayProgress.max
                     importing = false
                     lifecycleScope.launch(Dispatchers.IO) {
-                        if (edit != null && editUrl != null) {
-                            AppDatabase.get(this@AddListActivity)
-                                .libraryDao()
-                                .upsertSource(
-                                    edit.copy(
-                                        name = name, url = editUrl,
-                                        channelCount = p.loaded.channels,
-                                        filmCount = p.loaded.films,
-                                        seriesCount = p.loaded.series
+                        try {
+                            if (edit != null && editUrl != null) {
+                                AppDatabase.get(this@AddListActivity)
+                                    .libraryDao()
+                                    .upsertSource(
+                                        edit.copy(
+                                            name = name, url = editUrl,
+                                            channelCount = p.loaded.channels,
+                                            filmCount = p.loaded.films,
+                                            seriesCount = p.loaded.series
+                                        )
                                     )
-                                )
-                        }
-                        withContext(Dispatchers.Main) {
-                            hideLoadingOverlay()
-                            onDone(p)
+                            }
+                        } catch (_: Exception) {
+                            // Bookkeeping only: a failure here must
+                            // NEVER strand the user on the loading
+                            // page — navigation in finally runs anyway.
+                        } finally {
+                            withContext(Dispatchers.Main) {
+                                hideLoadingOverlay()
+                                onDone(p)
+                            }
                         }
                     }
                 }
@@ -365,7 +394,12 @@ class AddListActivity : FullScreenActivity() {
                     addButton.isEnabled = true
                     addButton.setText(R.string.ui_retry)
                     errorText.visibility = View.VISIBLE
-                    errorText.text = getString(R.string.ui_error_import, p.message)
+                    // Defensive cap: even a long message can never
+                    // flood this screen (see MAX_ERROR_CHARS).
+                    errorText.text = getString(
+                        R.string.ui_error_import,
+                        p.message.take(MAX_ERROR_CHARS)
+                    )
                     // Stay on this screen with the error: never open
                     // Live TV after a failed import.
                     onFailed?.invoke()
@@ -497,7 +531,13 @@ class AddListActivity : FullScreenActivity() {
             finish()
             return
         }
-        startActivity(Intent(this, LiveTvActivity::class.java))
-        finish()
+        // Navigation is unconditional (v1.0.3): even if starting
+        // Live TV throws, this screen still finishes — the user is
+        // never left standing on the loading page.
+        try {
+            startActivity(Intent(this, LiveTvActivity::class.java))
+        } finally {
+            finish()
+        }
     }
 }

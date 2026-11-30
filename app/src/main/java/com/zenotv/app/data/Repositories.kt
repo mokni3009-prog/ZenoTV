@@ -59,6 +59,12 @@ class ProfileRepository(private val db: AppDatabase) {
     /**
      * Create a profile (enabled by default). Fails when 20 profiles
      * already exist — the UI shows the limit message.
+     *
+     * Coach's standing rule (v1.0.3): adding a new list NEVER touches
+     * the old lists — no data deleted, no profile disabled. This
+     * only inserts the new profile; every other profile keeps its
+     * rows and its enabled state, and content stays merged from all
+     * enabled profiles (`mergedPackages` / `enabled = 1`).
      */
     suspend fun create(
         name: String, sourceType: SourceType, sourceRef: String
