@@ -91,6 +91,20 @@ object CrashScrubber {
         "(?i)\\b[0-9A-F]{12}\\b"
     )
 
+    /** Dotted MAC address (Cisco style, e.g. aaaa.bbbb.cccc) — the
+     *  colon/dash MAC and the flat MAC did not cover it (v1.0.4). */
+    private val MAC_DOTTED = Regex(
+        "(?i)\\b[0-9A-F]{4}\\.[0-9A-F]{4}\\.[0-9A-F]{4}\\b"
+    )
+
+    /** Bare media filename, e.g. "film.mkv" in an error message —
+     *  a user filename with no path and no URL (v1.0.4). The
+     *  character class excludes path separators and whitespace so a
+     *  full path still matches FILE_PATH first. */
+    private val MEDIA_FILENAME = Regex(
+        "(?i)\\b[\\w\\-.]+\\.(mkv|mp4|avi|mov|webm|m4v|ts|m3u|m3u8)\\b"
+    )
+
     /** E-mail address. */
     private val EMAIL = Regex(
         "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"
@@ -136,7 +150,8 @@ object CrashScrubber {
      *  Xtream-path pass so "host:port/live/user/pass/x.ts" becomes
      *  ONE "[redacted]" instead of two. */
     private val PATTERNS = listOf(
-        URL, M3U_TOKEN, MAC, MAC_FLAT, IPV4, IPV6, FILE_PATH,
+        URL, M3U_TOKEN, MAC, MAC_FLAT, MAC_DOTTED, MEDIA_FILENAME,
+        IPV4, IPV6, FILE_PATH,
         CREDENTIAL_PARAM, EMAIL, BARE_DOMAIN, XTREAM_PATH
     )
 

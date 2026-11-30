@@ -20,6 +20,7 @@ import android.widget.TextView
 import androidx.lifecycle.lifecycleScope
 import com.zenotv.app.R
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Splash — prototype: 1.5 s, official clean logo (zeno_tv_logo — the app
@@ -115,6 +116,7 @@ class SplashActivity : FullScreenActivity() {
         navigated = true
         handler.removeCallbacks(goNext)
         lifecycleScope.launch {
+            checkImportDataConsistency()
             val target = if (ContentStore.hasAnySource(this@SplashActivity)) {
                 LiveTvActivity::class.java
             } else {
@@ -123,6 +125,47 @@ class SplashActivity : FullScreenActivity() {
             startActivity(Intent(this@SplashActivity, target))
             overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
             finish()
+        }
+    }
+
+    /**
+     * Detector (v1.0.4): the 2026-11-30 empty-screens bug — a
+     * profile whose import reported success (lastImportAt set) but
+     * whose rows are gone from the database, so every screen reads
+     * empty. If it ever recurs, this sends a scrubbed diagnostic
+     * (counts only — never a name, URL or any user data) so the
+     * failure is SEEN instead of silent. It never deletes or
+     * repairs anything on its own, and it never blocks the splash.
+     */
+    private suspend fun checkImportDataConsistency() {
+        try {
+            val db = com.zenotv.app.data.AppDatabase.get(this@SplashActivity)
+            val profiles = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                db.profileDao().all()
+            }
+            val imported = profiles.filter { it.lastImportAt != null }
+            if (imported.isEmpty()) return
+            val rows = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                var total = 0
+                for (p in imported) {
+                    total += db.catalogDao().countChannelsByProfile(p.id)
+                    total += db.catalogDao().countMoviesByProfile(p.id)
+                    total += db.catalogDao().countSeriesByProfile(p.id)
+                }
+                total
+            }
+            if (rows == 0) {
+                com.zenotv.app.report.ErrorReporter.report(
+                    this@SplashActivity, "import-data-lost",
+                    "Imported profile(s) with no stored rows",
+                    extra = mapOf(
+                        "profiles" to imported.size.toString(),
+                        "rows" to "0"
+                    )
+                )
+            }
+        } catch (_: Throwable) {
+            // Diagnostic only — never block the splash.
         }
     }
 

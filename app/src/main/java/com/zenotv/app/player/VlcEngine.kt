@@ -1,6 +1,7 @@
 package com.zenotv.app.player
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -117,14 +118,18 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
                 MediaPlayer.Event.Stopped -> _state.value = EngineState.Idle
                 MediaPlayer.Event.EndReached -> _state.value = EngineState.Ended
                 MediaPlayer.Event.EncounteredError -> {
-                    // libVLC does not say why — the Router switches once
-                    // (UNKNOWN) and the controller shows an honest message.
+                    // libVLC does not say why — check the network
+                    // first (v1.0.4): an offline failure is NETWORK
+                    // (silent retry, deferred while offline), an
+                    // online one stays UNKNOWN (one engine switch).
+                    val err = if (isOffline()) PlaybackError.NETWORK
+                    else PlaybackError.UNKNOWN
                     _state.value = EngineState.Error(
-                        PlaybackError.UNKNOWN, "VLC could not play this source"
+                        err, "VLC could not play this source"
                     )
                     _events.tryEmit(
                         EngineEvent.Error(
-                            PlaybackError.UNKNOWN, "VLC could not play this source"
+                            err, "VLC could not play this source"
                         )
                     )
                 }
@@ -144,15 +149,35 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
 
     private fun publishTracks() {
         val mp = mediaPlayer ?: return
-        val audio = (mp.audioTracks ?: emptyArray()).map {
-            TrackInfo(id = "a:${it.id}", language = null, label = it.name ?: "Audio ${it.id}")
-        }
-        val subs = (mp.spuTracks ?: emptyArray()).map {
-            TrackInfo(id = "s:${it.id}", language = null, label = it.name ?: "Sub ${it.id}")
-        }
+        // Guarded (v1.0.4): reading the track lists on the Main
+        // Thread used to throw uncaught on some devices.
+        val audio = try {
+            (mp.audioTracks ?: emptyArray()).map {
+                TrackInfo(id = "a:${it.id}", language = null, label = it.name ?: "Audio ${it.id}")
+            }
+        } catch (_: Throwable) { emptyList() }
+        val subs = try {
+            (mp.spuTracks ?: emptyArray()).map {
+                TrackInfo(id = "s:${it.id}", language = null, label = it.name ?: "Sub ${it.id}")
+            }
+        } catch (_: Throwable) { emptyList() }
         lastAudioTracks = audio
         lastSubtitleTracks = subs
         _events.tryEmit(EngineEvent.TracksChanged(audio, subs))
+    }
+
+    /**
+     * Offline right now? (API 23+.) Used to classify a bare
+     * libVLC error as NETWORK (retryable) instead of UNKNOWN.
+     */
+    private fun isOffline(): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as ConnectivityManager
+            cm.activeNetwork == null
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     override fun prepare(source: PlaySource, startPositionMs: Long) {
@@ -322,4 +347,37 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     override fun durationMs(): Long = durationMsCache
     override fun bufferedMs(): Long = 0L // libVLC exposes no buffered position
     override fun isPlaying(): Boolean = mediaPlayer?.isPlaying == true
+}
+
+/**
+ * libVLC self-check for the SelfTest screen (plan §18) — mirrors
+ * [MpvProbe]. Loads the native libraries, creates + initialises a
+ * throwaway libVLC instance and destroys it. Returns (ok, detail).
+ * NOTE: this proves the .so files load and libVLC initialises — it
+ * does NOT prove a real stream plays (that needs a device + network,
+ * and stays for the coach's real-device test). The probe URI
+ * (file:///dev/null) passes the playable-URI gate and fails to load,
+ * which is expected: what fails the probe is an ENGINE_CRASH state
+ * (a native link error) — a plain load failure means the libraries
+ * are there.
+ */
+object VlcProbe {
+    fun probe(context: Context): Pair<Boolean, String> {
+        return try {
+            val engine = VlcEngine(context)
+            engine.prepare(
+                PlaySource(id = "probe", title = "probe", uri = "file:///dev/null"),
+                0L
+            )
+            val crashed = (engine.state.value as? EngineState.Error)
+                ?.error == PlaybackError.ENGINE_CRASH
+            engine.release()
+            if (crashed) false to "libVLC : erreur de chargement natif"
+            else true to "libVLC chargé, instance créée/détruite"
+        } catch (e: UnsatisfiedLinkError) {
+            false to "libVLC manquant: ${e.message}"
+        } catch (e: Exception) {
+            false to (e.message ?: "Erreur VLC")
+        }
+    }
 }

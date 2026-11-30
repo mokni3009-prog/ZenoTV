@@ -180,8 +180,15 @@ class ManageDialog(
         showPanelFooter()
     }
 
+    /**
+     * Multi-select list. Items carry a stable id (what is stored) and
+     * a label (what the user sees); the returned set holds IDS, never
+     * labels — two channels in one package may share a title, and
+     * matching by title applied hide/move to the wrong one (v1.0.4).
+     * For packages the id IS the name.
+     */
     private fun checkList(
-        items: List<String>,
+        items: List<CheckItem>,
         initiallyChecked: Set<String>,
         onChange: (MutableSet<String>) -> Unit
     ): MutableSet<String> {
@@ -208,8 +215,8 @@ class ManageDialog(
         // wiped the whole selection, so OK applied an empty set
         // and hide/show did nothing.
         var syncingSelectAll = false
-        val adapter = CheckRowAdapter(items, checked) { name, isChecked ->
-            if (isChecked) checked += name else checked -= name
+        val adapter = CheckRowAdapter(items, checked) { id, isChecked ->
+            if (isChecked) checked += id else checked -= id
             syncingSelectAll = true
             selectAll.isChecked = checked.size == items.size
             syncingSelectAll = false
@@ -217,7 +224,7 @@ class ManageDialog(
         list.adapter = adapter
         selectAll.setOnCheckedChangeListener { _, isChecked ->
             if (syncingSelectAll) return@setOnCheckedChangeListener
-            if (isChecked) checked.addAll(items) else checked.clear()
+            if (isChecked) checked.addAll(items.map { it.id }) else checked.clear()
             adapter.notifyDataSetChanged()
         }
         syncingSelectAll = true
@@ -233,7 +240,7 @@ class ManageDialog(
     private fun showHidePackages(packages: List<String>) {
         clearBody()
         val hidden = ManageStore.hiddenPackages(context)
-        val checked = checkList(packages, hidden) {}
+        val checked = checkList(packages.map { CheckItem(it, it) }, hidden) {}
         pendingApply = {
             for (p in packages) ManageStore.setPackageHidden(context, p, p in checked)
         }
@@ -242,14 +249,13 @@ class ManageDialog(
     private fun showHideChannels(m: Mode.Channel) {
         clearBody()
         val hidden = ManageStore.hiddenChannels(context)
-        val names = m.channelsInPackage.map { it.title }
         val checkedNames = checkList(
-            names,
-            m.channelsInPackage.filter { it.id in hidden }.map { it.title }.toSet()
+            m.channelsInPackage.map { CheckItem(it.id, it.title) },
+            m.channelsInPackage.filter { it.id in hidden }.map { it.id }.toSet()
         ) {}
         pendingApply = {
             for (ch in m.channelsInPackage) {
-                ManageStore.setChannelHidden(context, ch.id, ch.title in checkedNames)
+                ManageStore.setChannelHidden(context, ch.id, ch.id in checkedNames)
             }
         }
     }
@@ -283,7 +289,7 @@ class ManageDialog(
         }
         // Tap toggles membership in the grabbed block; Up/Down move
         // the whole block as one, keeping relative order.
-        val adapter = TextRowAdapter(working, null, onClick = { name ->
+        val adapter = TextRowAdapter(working, null, onClick = { name, _ ->
             if (name in grabbed) grabbed -= name else grabbed += name
             (list.adapter as? TextRowAdapter)?.submit(working, null, grabbed.toSet())
         }, selectedSet = grabbed.toSet())
@@ -320,8 +326,11 @@ class ManageDialog(
         }
         fun names() = working.mapNotNull { byId[it]?.title }
         fun grabbedTitles() = grabbed.mapNotNull { byId[it]?.title }.toSet()
-        val adapter = TextRowAdapter(names(), null, onClick = { name ->
-            val id = byId.entries.firstOrNull { it.value.title == name }?.key ?: return@TextRowAdapter
+        // The tap resolves by POSITION into `working` (ids), never by
+        // title — two channels may share a title in one package, and
+        // the old title lookup grabbed the first match (v1.0.4).
+        val adapter = TextRowAdapter(names(), null, onClick = { _, position ->
+            val id = working.getOrNull(position) ?: return@TextRowAdapter
             if (id in grabbed) grabbed -= id else grabbed += id
             (list.adapter as? TextRowAdapter)?.submit(names(), null, grabbedTitles())
         }, selectedSet = grabbedTitles())
@@ -403,7 +412,7 @@ class ManageDialog(
             })
             return
         }
-        val checked = checkList(hidden, hidden.toSet()) {}
+        val checked = checkList(hidden.map { CheckItem(it, it) }, hidden.toSet()) {}
         pendingApply = {
             for (p in hidden) {
                 if (p !in checked) ManageStore.setPackageHidden(context, p, false)
@@ -422,11 +431,13 @@ class ManageDialog(
             })
             return
         }
-        val names = hidden.map { it.title }
-        val checked = checkList(names, names.toSet()) {}
+        val checked = checkList(
+            hidden.map { CheckItem(it.id, it.title) },
+            hidden.map { it.id }.toSet()
+        ) {}
         pendingApply = {
             for (ch in hidden) {
-                if (ch.title !in checked) ManageStore.setChannelHidden(context, ch.id, false)
+                if (ch.id !in checked) ManageStore.setChannelHidden(context, ch.id, false)
             }
         }
     }
@@ -477,8 +488,10 @@ class ManageDialog(
         // whole selection to the END of the target, in their order
         // (ManageStore.moveChannel leaves them out of the target's
         // stored order, so they land after the ordered rows).
-        val names = m.channelsInPackage.map { it.title }
-        val checkedNames = checkList(names, setOf(m.channel.title)) {}
+        val checkedNames = checkList(
+            m.channelsInPackage.map { CheckItem(it.id, it.title) },
+            setOf(m.channel.id)
+        ) {}
         bodyBox.addView(TextView(context).apply {
             setTextColor(UiTheme.mutedInt)
             textSize = 14f
@@ -493,7 +506,7 @@ class ManageDialog(
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        val adapter = TextRowAdapter(m.packages, null) { name ->
+        val adapter = TextRowAdapter(m.packages, null) { name, _ ->
             target = name
             (list.adapter as? TextRowAdapter)?.submit(m.packages, name)
         }
@@ -503,7 +516,7 @@ class ManageDialog(
             val t = target
             if (t != null) {
                 for (ch in m.channelsInPackage) {
-                    if (ch.title in checkedNames) ManageStore.moveChannel(context, ch.id, t)
+                    if (ch.id in checkedNames) ManageStore.moveChannel(context, ch.id, t)
                 }
             }
         }

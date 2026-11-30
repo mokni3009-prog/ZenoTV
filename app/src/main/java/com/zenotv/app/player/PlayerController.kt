@@ -6,7 +6,9 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import android.view.SurfaceView
 import com.zenotv.app.Prefs
 import com.zenotv.app.report.ErrorReporter
@@ -89,6 +91,32 @@ class PlayerController(private val context: Context) {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var mediaSession: MediaSession? = null
 
+    companion object {
+        private const val TAG = "PlayerController"
+    }
+
+    /**
+     * The audio-focus change listener, shared by the API 26+ request
+     * and the legacy API 23-25 request (v1.0.4: the legacy path needs
+     * the same listener instance to abandon focus with).
+     */
+    private val audioFocusChangeListener =
+        AudioManager.OnAudioFocusChangeListener { change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> pause()
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                    engine?.setVolume(snapshot.volume * 0.3f)
+                AudioManager.AUDIOFOCUS_GAIN ->
+                    engine?.setVolume(snapshot.volume)
+            }
+        }
+
+    // Last time a clean live EOF was reset to the live edge (plan §7
+    // tech 42): an instantly-ending source must not spin the reset
+    // forever (v1.0.4).
+    private var lastLiveEdgeResetAt = 0L
+
     val stability = StabilityManager(context)
 
     /**
@@ -160,6 +188,10 @@ class PlayerController(private val context: Context) {
                 executeStabilityAction(action)
             }
         }
+        // Start the network listener (v1.0.4): start() had NO caller
+        // anywhere — networkClass stayed FAST forever, the OFFLINE
+        // deferral never fired and buffer profiles never adapted.
+        stability.start()
     }
 
     var onRequestNextEpisode: (() -> Unit)? = null
@@ -212,6 +244,12 @@ class PlayerController(private val context: Context) {
         // (plan §6, strict rule) — a stale sticky EXO/VLC must never
         // override the user's mpv-only (or exo/vlc-only) choice on
         // the next play().
+        //
+        // The winner sticks PER CHANNEL (plan §16), not for the whole
+        // session: a different item starts the engine choice from
+        // scratch (v1.0.4 — a VLC win on one channel used to force
+        // VLC on every later channel, even one ExoPlayer plays best).
+        if (currentSource?.id != source.id) stability.clearStickyEngine()
         val first = if (mode == EngineRouter.Mode.AUTO) {
             stability.stickyEngine
                 ?: EngineRouter.firstEngine(source, mode, EngineId.EXO)
@@ -466,6 +504,31 @@ class PlayerController(private val context: Context) {
                 onRequestNextEpisode?.invoke()
                 _events.tryEmit(UiEvent.RequestNextEpisode)
             }
+        } else if (source?.isLive == true) {
+            // A clean EOF on a LIVE stream is not the end — the live
+            // edge moved (plan §7 tech 42): re-prepare the current
+            // engine at the edge, silently. Guarded so an
+            // instantly-ending source cannot spin the reset forever
+            // (v1.0.4). A stopped player (engine == null) ends
+            // normally instead of reviving.
+            val now = System.currentTimeMillis()
+            val eng = engine
+            if (eng != null && now - lastLiveEdgeResetAt >= 5_000) {
+                lastLiveEdgeResetAt = now
+                scope.launch {
+                    try {
+                        eng.prepare(source, 0L)
+                    } catch (t: Throwable) {
+                        onEngineError(
+                            PlaybackError.ENGINE_CRASH,
+                            t.message ?: "Engine failed on live reset"
+                        )
+                    }
+                }
+            } else {
+                onEnded?.invoke()
+                _events.tryEmit(UiEvent.Ended)
+            }
         } else {
             onEnded?.invoke()
             _events.tryEmit(UiEvent.Ended)
@@ -537,7 +600,12 @@ class PlayerController(private val context: Context) {
                     // The user may have acted meanwhile — a dead token
                     // means the retry is dropped (rule 1).
                     if (!coordinator.isCurrent(action.token)) return@launch
-                    val pos = engine?.currentPositionMs() ?: snapshot.positionMs
+                    // A live retry restarts AT THE EDGE (v1.0.4): the
+                    // old code retried at the current (stale) position
+                    // and hit BEHIND_LIVE_WINDOW again. The coordinator
+                    // computes atLiveEdge; the controller honours it.
+                    val pos = if (action.atLiveEdge) 0L
+                    else engine?.currentPositionMs() ?: snapshot.positionMs
                     // Rule 10: a recovery re-prepare re-arms auto-skip.
                     introSkipped = false
                     outroHandled = false
@@ -573,8 +641,13 @@ class PlayerController(private val context: Context) {
                 _uiState.value = _uiState.value.copy(
                     engineState = EngineState.Preparing
                 )
+                // A live switch restarts AT THE EDGE (v1.0.4 — same
+                // rule as the retry above); the snapshot follows so a
+                // later retry/switch starts from the edge too.
+                val switchPos = if (action.atLiveEdge) 0L
+                else engine?.currentPositionMs() ?: snapshot.positionMs
                 snapshot = snapshot.copy(
-                    positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
+                    positionMs = switchPos,
                     wasPlaying = true
                 )
                 stability.markEngineWin(action.next)
@@ -635,12 +708,19 @@ class PlayerController(private val context: Context) {
     }
 
     private fun restoreTrackSelection() {
-        val audioLang = snapshot.audioLanguage ?: return
-        val match = _uiState.value.audioTracks.firstOrNull { it.language == audioLang }
-        match?.let { engine?.selectAudioTrack(it.id) }
-        val subLang = snapshot.subtitleLanguage ?: return
-        val sub = _uiState.value.subtitleTracks.firstOrNull { it.language == subLang }
-        sub?.let { engine?.selectSubtitleTrack(it.id) }
+        // Audio and subtitles restore INDEPENDENTLY (v1.0.4): the
+        // old code returned early when no audio language was saved,
+        // silently skipping the subtitle restore too.
+        val audioLang = snapshot.audioLanguage
+        if (audioLang != null) {
+            val match = _uiState.value.audioTracks.firstOrNull { it.language == audioLang }
+            match?.let { engine?.selectAudioTrack(it.id) }
+        }
+        val subLang = snapshot.subtitleLanguage
+        if (subLang != null) {
+            val sub = _uiState.value.subtitleTracks.firstOrNull { it.language == subLang }
+            sub?.let { engine?.selectSubtitleTrack(it.id) }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -864,10 +944,14 @@ class PlayerController(private val context: Context) {
         prepareTimeoutJob?.cancel()
         eventJob?.cancel()
         stateJob?.cancel()
+        stability.cancelWatchdog()
         coordinator.stop()
         releaseCurrentEngine()
         abandonAudioFocus()
         releaseWakeLock()
+        // The current item is gone (v1.0.4): switchEngine() used to
+        // read it after stop() and revive a stopped playback.
+        currentSource = null
         _uiState.value = _uiState.value.copy(engineState = EngineState.Idle)
     }
 
@@ -893,30 +977,45 @@ class PlayerController(private val context: Context) {
     // ------------------------------------------------------------------
 
     private fun requestAudioFocus() {
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-            .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(attrs)
-            .setOnAudioFocusChangeListener { change ->
-                when (change) {
-                    AudioManager.AUDIOFOCUS_LOSS -> pause()
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
-                        engine?.setVolume(snapshot.volume * 0.3f)
-                    AudioManager.AUDIOFOCUS_GAIN ->
-                        engine?.setVolume(snapshot.volume)
-                }
+        // API 26+ only: AudioFocusRequest does not exist below API 26
+        // (v1.0.4 — the first video play crashed with
+        // NoClassDefFoundError on API 23/24/25). The SDK check must
+        // come FIRST: even building the request references the class.
+        if (Build.VERSION.SDK_INT >= 26) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                .build()
+            audioFocusRequest = req
+            val result = audioManager.requestAudioFocus(req)
+            if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                // Logged, not fatal: a denied focus must not kill the
+                // video — the picture still plays (v1.0.4).
+                Log.w(TAG, "Audio focus request denied ($result)")
             }
-            .build()
-        audioFocusRequest = req
-        audioManager.requestAudioFocus(req)
+        } else {
+            val result = audioManager.requestAudioFocus(
+                audioFocusChangeListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            )
+            if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                Log.w(TAG, "Audio focus request denied ($result)")
+            }
+        }
     }
 
     private fun abandonAudioFocus() {
-        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        audioFocusRequest = null
+        if (Build.VERSION.SDK_INT >= 26) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        } else {
+            audioManager.abandonAudioFocus(audioFocusChangeListener)
+        }
     }
 
     private fun acquireWakeLock() {
@@ -925,7 +1024,10 @@ class PlayerController(private val context: Context) {
             PowerManager.PARTIAL_WAKE_LOCK, "ZenoTv:playback"
         ).apply {
             setReferenceCounted(false)
-            acquire(10 * 60 * 1000L)
+            // No timeout (v1.0.4): the old 10-minute acquire expired
+            // mid-viewing and the screen/CPU could sleep on a long
+            // film or match. The lock is released in stop()/release().
+            acquire()
         }
     }
 

@@ -1,6 +1,8 @@
 package com.zenotv.app.player
 
 import android.content.Context
+import android.net.ConnectivityManager
+import kotlinx.coroutines.Job
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceView
@@ -92,7 +94,24 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
     private var eofReached = false
     private var lastPositionMs = 0L
     private var durationMsCache = 0L
-    private var positionJobLaunched = false
+    // The position loop's Job (v1.0.4): the old flag was never reset
+    // and the loop's scope was never cancelled, so the loop ran
+    // forever — even after release().
+    private var positionJob: Job? = null
+
+    /**
+     * Offline right now? (API 23+.) Used to classify a bare
+     * libmpv failure as NETWORK (retryable) instead of UNKNOWN.
+     */
+    private fun isOffline(): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as ConnectivityManager
+            cm.activeNetwork == null
+        } catch (_: Throwable) {
+            false
+        }
+    }
     private var lastAudioTracks: List<TrackInfo> = emptyList()
     private var lastSubtitleTracks: List<TrackInfo> = emptyList()
 
@@ -186,7 +205,10 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
                                 MPVLib.command(arrayOf("sub-add", sub))
                             }
                         }
-                        MPVLib.setPropertyBoolean("pause", false)
+                        // Unprotected JNI call (v1.0.4): every
+                        // neighbouring mpv call is runCatching — this
+                        // one used to throw uncaught on a dead instance.
+                        runCatching { MPVLib.setPropertyBoolean("pause", false) }
                         _state.value = EngineState.Playing
                     }
                     MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
@@ -200,13 +222,18 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
                             _state.value = EngineState.Ended
                         } else {
                             // Load/playback failed inside libmpv (bad
-                            // URL, unsupported stream, decode error):
-                            // the Router switches to the next engine.
+                            // URL, unsupported stream, decode error).
+                            // Check the network first (v1.0.4): an
+                            // offline failure is NETWORK (silent
+                            // retry, deferred while offline), an online
+                            // one stays UNKNOWN (one engine switch).
                             val msg = "mpv could not play this source"
+                            val err = if (isOffline()) PlaybackError.NETWORK
+                            else PlaybackError.UNKNOWN
                             _state.value =
-                                EngineState.Error(PlaybackError.UNKNOWN, msg)
+                                EngineState.Error(err, msg)
                             _events.tryEmit(
-                                EngineEvent.Error(PlaybackError.UNKNOWN, msg)
+                                EngineEvent.Error(err, msg)
                             )
                         }
                     }
@@ -387,9 +414,8 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun startPositionLoop() {
-        if (positionJobLaunched) return
-        positionJobLaunched = true
-        scope.launch {
+        if (positionJob?.isActive == true) return
+        positionJob = scope.launch {
             while (isActive) {
                 delay(500)
                 if (!created || released) continue
@@ -434,6 +460,8 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun releasePlayer() {
+        positionJob?.cancel()
+        positionJob = null
         if (!created) return
         created = false
         released = true

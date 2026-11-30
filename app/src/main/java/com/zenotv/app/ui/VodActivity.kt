@@ -116,6 +116,36 @@ class VodActivity : FullScreenActivity() {
 
     override fun firstFocusableView(): View = packagesList
 
+    /**
+     * Movies and Séries share this activity, and the rail brings the
+     * existing instance forward with FLAG_ACTIVITY_REORDER_TO_FRONT
+     * — WITHOUT onNewIntent the tap did nothing at all: the old
+     * Movies instance came forward with its old mode, so from the
+     * user's point of view "Séries never opens" (v1.0.3, coach's
+     * phone 2026-11-30). A new intent now switches the mode, resets
+     * the selection, repaints the rail highlight and reloads.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val newIsSeries = intent.getStringExtra(EXTRA_MODE) == MODE_SERIES
+        if (newIsSeries != isSeries) {
+            isSeries = newIsSeries
+            selectedPackage = null
+            selectedItem = null
+            // The poster strip always re-opens in list mode: a grid
+            // chosen in Movies must not leak into Séries (v1.0.4).
+            gridMode = false
+            posterStrip.layoutManager =
+                LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+            SideRail.refreshActive(
+                this,
+                if (isSeries) RailSection.SERIES else RailSection.MOVIES
+            )
+        }
+        load()
+    }
+
     override fun onResume() {
         super.onResume()
         load()
@@ -220,8 +250,11 @@ class VodActivity : FullScreenActivity() {
             profChip.visibility = View.VISIBLE
             profChip.text = profileName
         }
-        quality.visibility = View.VISIBLE
-        quality.text = PosterArt.qualityFor(item.title, item.category)
+        quality.visibility = View.GONE
+        PosterArt.qualityFor(item.title, item.category)?.let { q ->
+            quality.visibility = View.VISIBLE
+            quality.text = q
+        }
         playBtn.text = if (isSeries) {
             getString(R.string.ui_play_episode, 1)
         } else {

@@ -157,8 +157,14 @@ class DetailActivity : FullScreenActivity() {
         )
         findViewById<TextView>(R.id.detailPosterInitials).text =
             PosterArt.initialsFor(resolved.title, resolved.category)
-        findViewById<TextView>(R.id.detailQualityBadge).text =
-            PosterArt.qualityFor(resolved.title, resolved.category)
+        val qualityBadge = findViewById<TextView>(R.id.detailQualityBadge)
+        // Quality is unknown for playlist items (PosterArt.qualityFor
+        // returns null) — the badge hides instead of showing an
+        // invented "FHD" (v1.0.4).
+        PosterArt.qualityFor(resolved.title, resolved.category)?.let { q ->
+            qualityBadge.visibility = View.VISIBLE
+            qualityBadge.text = q
+        } ?: run { qualityBadge.visibility = View.GONE }
         findViewById<TextView>(R.id.detailPosterTitle).text = resolved.title
         findViewById<TextView>(R.id.detailTitle).text = resolved.title
         findViewById<TextView>(R.id.detailSynopsis).text = resolved.synopsis ?: ""
@@ -179,7 +185,7 @@ class DetailActivity : FullScreenActivity() {
         if (resolved.durationMs > 0) metaParts += formatDurationHm(resolved.durationMs)
         val genre = PosterArt.metaFor(resolved.title)?.genre
         if (genre != null) metaParts += genre
-        metaParts += PosterArt.qualityFor(resolved.title, resolved.category)
+        PosterArt.qualityFor(resolved.title, resolved.category)?.let { metaParts += it }
         findViewById<TextView>(R.id.detailMeta).text = metaParts.joinToString(" · ")
         lifecycleScope.launch(Dispatchers.IO) {
             val db = AppDatabase.get(this@DetailActivity)
@@ -202,7 +208,7 @@ class DetailActivity : FullScreenActivity() {
                 if (durSec != null && durSec > 0) parts += formatDurationHm(durSec * 1000)
                 else if (resolved.durationMs > 0) parts += formatDurationHm(resolved.durationMs)
                 (genreVal ?: genre)?.let { parts += it }
-                parts += PosterArt.qualityFor(resolved.title, resolved.category)
+                PosterArt.qualityFor(resolved.title, resolved.category)?.let { parts += it }
                 findViewById<TextView>(R.id.detailMeta).text = parts.joinToString(" · ")
                 setFacts(
                     director = directorVal,
@@ -215,22 +221,16 @@ class DetailActivity : FullScreenActivity() {
                     },
                     quality = PosterArt.qualityFor(resolved.title, resolved.category)
                 )
-                // Casting: names from castJson, roles from a stable
-                // hash of the item id (roles cycle every 6).
+                // Casting: names from castJson only. Roles are NOT
+                // shown — they are not in the data, and inventing
+                // them from a hash presented fiction as fact (v1.0.4).
                 val names = parseCastNames(castJson)
                 val castSection = findViewById<View>(R.id.castSection)
                 if (names.isEmpty()) {
                     castSection.visibility = View.GONE
                 } else {
                     castSection.visibility = View.VISIBLE
-                    val roles = listOf(
-                        R.string.ui_cast_role_1, R.string.ui_cast_role_2,
-                        R.string.ui_cast_role_3, R.string.ui_cast_role_4,
-                        R.string.ui_cast_role_5, R.string.ui_cast_role_6
-                    )
-                    castAdapter.submit(names.mapIndexed { i, n ->
-                        CastMember(n, getString(roles[castRoleIndex(resolved.id, i)]))
-                    })
+                    castAdapter.submit(names.map { n -> CastMember(n, null) })
                 }
             }
         }
@@ -247,10 +247,11 @@ class DetailActivity : FullScreenActivity() {
                 R.string.ui_fact_seasons, R.string.ui_fact_episodes,
                 R.string.ui_fact_genre, R.string.ui_fact_quality, R.string.ui_fact_rating
             )
-            val seasons = episodes.mapNotNull { it.season }.distinct().size
-                .takeIf { it > 0 } ?: 1
+            val seasonsCount = episodes.mapNotNull { it.season }.distinct().size
             values = listOf(
-                getString(R.string.ui_seasons_count, seasons),
+                // No episodes with a season → unknown, never "1
+                // season" invented (v1.0.4).
+                if (seasonsCount > 0) getString(R.string.ui_seasons_count, seasonsCount) else null,
                 getString(R.string.ui_episodes_count, episodes.size),
                 genre, quality, rating
             )
@@ -288,16 +289,17 @@ class DetailActivity : FullScreenActivity() {
             )
             val section = findViewById<View>(R.id.seriesSection)
             section.visibility = View.VISIBLE
-            // Season pills (prototype .season-pill, active = gradient).
+            // Season pills from the episodes that actually exist —
+            // no invented "Saison 1" when the series has no episodes.
             val seasons = episodes.mapNotNull { it.season }.distinct().sorted()
-                .ifEmpty { listOf(1) }
-            if (selectedSeason !in seasons) selectedSeason = seasons.first()
+            if (selectedSeason !in seasons) selectedSeason = seasons.firstOrNull() ?: 1
             renderSeasonPicker(seasons)
             renderEpisodeGrid(resolved)
             // Facts: only the seasons / episodes values (the rich facts
             // — director, rating — were already set by bindDetail).
             findViewById<TextView>(R.id.fact1Value).text =
-                getString(R.string.ui_seasons_count, seasons.size)
+                if (seasons.isEmpty()) "—"
+                else getString(R.string.ui_seasons_count, seasons.size)
             findViewById<TextView>(R.id.fact2Value).text =
                 getString(R.string.ui_episodes_count, episodes.size)
         }
@@ -370,14 +372,6 @@ class DetailActivity : FullScreenActivity() {
         val totalMin = (durationMs / 60000).toInt()
         return if (totalMin >= 60) "${totalMin / 60} h ${"%02d".format(totalMin % 60)}"
         else "$totalMin min"
-    }
-
-    /** Role index for the i-th cast member: stable hash of the item id,
-     *  roles cycle every 6 (same formula as before, inlined here). */
-    private fun castRoleIndex(id: String, i: Int): Int {
-        var h = 0L
-        for (c in id) h = (h * 31 + c.code) and 0xFFFFFFFFL
-        return ((h % 20).toInt() + i) % 6
     }
 
     /** castJson is a JSON array of cast names (see MovieEntity). */

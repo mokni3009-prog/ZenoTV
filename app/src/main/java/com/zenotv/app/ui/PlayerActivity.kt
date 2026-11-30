@@ -60,9 +60,9 @@ import java.util.Locale
  *
  * Honest limits: no EPG data exists, so the gold programme name and
  * the «Suivant» programme line stay empty (never invented). In VOD,
- * «Suivant» shows the next episode title (real data). The quality
- * badge shows the channel's quality + « • 60 FPS» for live, as in
- * the prototype.
+ * «Suivant» shows the next episode title (real data). No quality or
+ * FPS is ever claimed: a playlist carries no such fact, so the badge
+ * hides instead of inventing one.
  */
 class PlayerActivity : FullScreenActivity() {
 
@@ -75,7 +75,7 @@ class PlayerActivity : FullScreenActivity() {
         const val EXTRA_EPISODE_IDS = "episode_ids"
         const val EXTRA_EPISODE_INDEX = "episode_index"
 
-        private val SPEEDS = floatArrayOf(0.5f, 1f, 1.25f, 1.5f, 2f)
+        private val SPEEDS = floatArrayOf(0.25f, 0.5f, 1f, 1.25f, 1.5f, 2f, 4f)
         private const val HUD_HIDE_MS = 5000L
         private const val ZAP_DEBOUNCE_MS = 300L
         private const val OSD_MS = 2000L
@@ -326,10 +326,21 @@ class PlayerActivity : FullScreenActivity() {
         playerLogoIni.text = PosterArt.initialsFor(title, category)
     }
 
-    /** Live: «FHD • 60 FPS» (prototype). VOD: quality only. */
+    /**
+     * Quality badge: shown only when a quality is actually known.
+     * Playlist items carry no quality fact, so the badge hides
+     * instead of inventing one — and the "• 60 FPS" suffix was
+     * invented for every live channel, so it is gone (v1.0.4).
+     * The player always gives the highest quality the stream offers.
+     */
     private fun updateQualityBadge() {
         val quality = PosterArt.qualityFor(currentTitle, currentCategory)
-        qualityBadge.text = if (isLive) "$quality • 60 FPS" else quality
+        if (quality == null) {
+            qualityBadge.visibility = View.GONE
+        } else {
+            qualityBadge.visibility = View.VISIBLE
+            qualityBadge.text = quality
+        }
     }
 
     private fun setupControls() {

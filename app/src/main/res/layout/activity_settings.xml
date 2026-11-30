@@ -269,6 +269,15 @@
                     android:background="@drawable/bg_chip"
                     android:text="@string/ui_settings_change_list"
                     android:textColor="#ecf3ff" />
+
+                <Button
+                    android:id="@+id/btnResetLists"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_chip"
+                    android:text="@string/ui_settings_reset_lists"
+                    android:textColor="#ecf3ff" />
             </LinearLayout>
 
             <!-- 5. Parental code -->

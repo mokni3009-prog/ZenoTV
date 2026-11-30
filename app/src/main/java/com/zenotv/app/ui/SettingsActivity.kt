@@ -12,6 +12,8 @@ import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.zenotv.app.Prefs
 import com.zenotv.app.R
+import com.zenotv.app.data.AppDatabase
+import com.zenotv.app.data.ManagementRepository
 import kotlinx.coroutines.launch
 
 /**
@@ -84,6 +86,28 @@ class SettingsActivity : FullScreenActivity() {
         refreshCurrentList()
         findViewById<View>(R.id.btnChangeList).setOnClickListener {
             startActivity(Intent(this, AddListActivity::class.java))
+        }
+        // "Réinitialiser les listes" (§41): back to the source layout
+        // — hides/reorders/locks/packages all undone. Confirms first,
+        // and clears BOTH management stores (the live SharedPreferences
+        // store AND the Room management columns), so a reset can never
+        // leave one behind (v1.0.4: the button and its strings existed
+        // but nothing ever called them).
+        findViewById<View>(R.id.btnResetLists).setOnClickListener {
+            Dialogs.confirmDelete(
+                this,
+                getString(R.string.ui_settings_reset_lists),
+                getString(R.string.ui_settings_reset_confirm)
+            ) {
+                lifecycleScope.launch {
+                    ManagementRepository(AppDatabase.get(this@SettingsActivity)).resetLists()
+                    ManageStore.resetAll(this@SettingsActivity)
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        R.string.ui_settings_reset_done, Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
 
         // Parental code (kept when disabled, same code on re-enable).

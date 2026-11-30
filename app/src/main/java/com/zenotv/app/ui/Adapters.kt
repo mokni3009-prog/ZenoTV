@@ -300,7 +300,7 @@ class SimilarAdapter(
 class EpisodeCardAdapter(
     private var items: List<LibraryItemEntity>,
     private val seriesHue: Int,
-    private val seriesQuality: String,
+    private val seriesQuality: String?,
     private val onClick: (LibraryItemEntity) -> Unit
 ) : RecyclerView.Adapter<EpisodeCardAdapter.Holder>() {
 
@@ -338,14 +338,16 @@ class EpisodeCardAdapter(
             } else ""
             val code = "S%02dE%02d".format(season, epNum)
             meta.text = listOf(code, dur, seriesQuality)
-                .filter { it.isNotBlank() }.joinToString(" • ")
+                .filterNotNull().filter { it.isNotBlank() }.joinToString(" • ")
             itemView.setOnClickListener { onClick(item) }
         }
     }
 }
 
-/** Cast track (104px cards, circular avatars with initials). */
-data class CastMember(val name: String, val role: String)
+/** Cast track (104px cards, circular avatars with initials). The role
+ *  is null when the playlist carries no role for the actor — the
+ *  role line hides instead of showing an invented role (v1.0.4). */
+data class CastMember(val name: String, val role: String?)
 
 class CastAdapter(
     private var members: List<CastMember>
@@ -373,7 +375,12 @@ class CastAdapter(
 
         fun bind(member: CastMember) {
             name.text = member.name
-            role.text = member.role
+            if (member.role == null) {
+                role.visibility = View.GONE
+            } else {
+                role.visibility = View.VISIBLE
+                role.text = member.role
+            }
             val hue = abs(member.name.hashCode()) % 360
             avatar.setImageDrawable(PosterArt.avatarDrawable(itemView.context, hue, 104))
             val parts = member.name.split(" ").filter { it.isNotBlank() }
@@ -606,7 +613,7 @@ class TextRowAdapter(
     private var items: List<String>,
     private var selected: String? = null,
     private var selectedSet: Set<String>? = null,
-    private val onClick: (String) -> Unit
+    private val onClick: (String, Int) -> Unit
 ) : RecyclerView.Adapter<TextRowAdapter.Holder>() {
 
     fun submit(
@@ -626,12 +633,12 @@ class TextRowAdapter(
         return Holder(view)
     }
 
-    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position])
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(items[position], position)
     override fun getItemCount(): Int = items.size
 
     inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
         private val name: TextView = view.findViewById(R.id.packageName)
-        fun bind(text: String) {
+        fun bind(text: String, position: Int) {
             name.text = text
             val isSel = if (selectedSet != null) text in selectedSet!!
             else text == selected
@@ -643,14 +650,20 @@ class TextRowAdapter(
                 itemView.background = itemView.context.getDrawable(R.drawable.bg_card)
                 name.setTextColor(UiTheme.textInt)
             }
-            itemView.setOnClickListener { onClick(text) }
+            itemView.setOnClickListener { onClick(text, position) }
         }
     }
 }
 
+/** One row of the manage sheet's multi-select: a stable id (what is
+ *  stored) and a display label (what the user sees). Matching by
+ *  label alone applied hide/move to the WRONG channel when two
+ *  channels in one package shared a title (v1.0.4). */
+data class CheckItem(val id: String, val label: String)
+
 /** Checkbox row used by the manage sheet (multi-select). */
 class CheckRowAdapter(
-    private val items: List<String>,
+    private val items: List<CheckItem>,
     private val checked: MutableSet<String>,
     private val onToggle: (String, Boolean) -> Unit
 ) : RecyclerView.Adapter<CheckRowAdapter.Holder>() {
@@ -670,16 +683,16 @@ class CheckRowAdapter(
     override fun getItemCount(): Int = items.size
 
     inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
-        fun bind(text: String) {
+        fun bind(item: CheckItem) {
             val box = itemView as CheckBox
-            box.text = text
+            box.text = item.label
             // Clear the previous listener BEFORE setting the state:
             // on rebind, setChecked fires the listener left by the
             // previous row (a stale closure over the previous name)
             // and corrupts the selection (v1.0.1 bug).
             box.setOnCheckedChangeListener(null)
-            box.isChecked = text in checked
-            box.setOnCheckedChangeListener { _, isChecked -> onToggle(text, isChecked) }
+            box.isChecked = item.id in checked
+            box.setOnCheckedChangeListener { _, isChecked -> onToggle(item.id, isChecked) }
         }
     }
 }

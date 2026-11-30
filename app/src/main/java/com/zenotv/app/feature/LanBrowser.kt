@@ -110,9 +110,12 @@ object LanBrowser {
     suspend fun discoverUpnp(timeoutMs: Int = 3_000): List<LanEntry> =
         withContext(Dispatchers.IO) {
             val found = mutableListOf<LanEntry>()
+            val socket = try {
+                java.net.MulticastSocket().apply { soTimeout = timeoutMs }
+            } catch (_: Exception) {
+                return@withContext emptyList()
+            }
             try {
-                val socket = java.net.MulticastSocket()
-                socket.soTimeout = timeoutMs
                 val group = java.net.InetAddress.getByName("239.255.255.250")
                 val msg = (
                     "M-SEARCH * HTTP/1.1\r\n" +
@@ -146,8 +149,11 @@ object LanBrowser {
                         break
                     }
                 }
-                socket.close()
             } catch (_: Exception) {
+            } finally {
+                // The socket used to leak when receive() threw
+                // anything but a timeout (v1.0.4).
+                try { socket.close() } catch (_: Exception) {}
             }
             found.distinctBy { it.url }
         }

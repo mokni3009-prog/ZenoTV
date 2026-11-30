@@ -194,11 +194,4 @@ abstract class FullScreenActivity : AppCompatActivity() {
         UiSession.deadButtonToastShown = true
         Toast.makeText(this, R.string.ui_not_available_here, Toast.LENGTH_SHORT).show()
     }
-
-    /** Toast "microphone non disponible" — once per session (rule 15). */
-    protected fun micToast() {
-        if (UiSession.micToastShown) return
-        UiSession.micToastShown = true
-        Toast.makeText(this, R.string.ui_mic_not_available, Toast.LENGTH_SHORT).show()
-    }
 }

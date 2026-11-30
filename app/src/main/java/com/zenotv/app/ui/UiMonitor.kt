@@ -167,9 +167,18 @@ object UiMonitor : Application.ActivityLifecycleCallbacks {
     override fun onActivityDestroyed(activity: Activity) {}
 
     private fun verifyActivity(activity: Activity) {
-        val name = activity.javaClass.simpleName
-        railModes[name]?.let { checkRail(activity, it) }
-        EXPECTED_BUTTONS[name]?.let { checkButtons(activity, it) }
+        // The monitor is a diagnostic tool: it must NEVER crash the
+        // app itself. Any failure here (an API-level method, a
+        // missing view, anything) is swallowed — the worst outcome
+        // is a missed check, never a crash. (2026-11-30: an
+        // unguarded API 29 call in checkButtons crashed every
+        // Settings open on the coach's API 28 phone.)
+        try {
+            val name = activity.javaClass.simpleName
+            railModes[name]?.let { checkRail(activity, it) }
+            EXPECTED_BUTTONS[name]?.let { checkButtons(activity, it) }
+        } catch (_: Throwable) {
+        }
     }
 
     // --------------------------------------------------------------
@@ -177,6 +186,8 @@ object UiMonitor : Application.ActivityLifecycleCallbacks {
     // --------------------------------------------------------------
 
     private fun checkRail(activity: Activity, collapsed: Boolean) {
+        // Armor: the monitor must never crash the app (see verifyActivity).
+        try {
         val name = activity.javaClass.simpleName
         val rail = activity.findViewById<View>(R.id.sideRail) ?: return
         if (rail.width == 0) return // not laid out yet — next resume
@@ -215,6 +226,8 @@ object UiMonitor : Application.ActivityLifecycleCallbacks {
                 )
             }
         }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun isDescendantOf(view: View, parent: View): Boolean {
@@ -230,6 +243,25 @@ object UiMonitor : Application.ActivityLifecycleCallbacks {
     // Buttons
     // --------------------------------------------------------------
 
+    /**
+     * Long-click listener probe that works on every API level.
+     * `View.hasOnLongClickListeners()` exists only from API 29 —
+     * calling it on API 28 (the coach's phone, Android 9) throws
+     * NoSuchMethodError and crashed the app 600 ms after every
+     * Settings open (v1.0.3, three identical crash reports
+     * 2026-11-30: the hidden btnCheckUpdate has no click listener,
+     * so the unguarded call ran). On API 29+ the real query runs;
+     * below that, `isLongClickable` is the exact equivalent —
+     * `setOnLongClickListener` sets the LONG_CLICKABLE flag.
+     */
+    private fun hasLongClickListener(view: View): Boolean {
+        return if (android.os.Build.VERSION.SDK_INT >= 29) {
+            view.hasOnLongClickListeners()
+        } else {
+            view.isLongClickable
+        }
+    }
+
     private fun checkButtons(activity: Activity, ids: IntArray) {
         val name = activity.javaClass.simpleName
         val faults = mutableListOf<String>()
@@ -242,7 +274,13 @@ object UiMonitor : Application.ActivityLifecycleCallbacks {
             val view = activity.findViewById<View>(id)
             if (view == null) {
                 faults += "$entryName:absent"
-            } else if (!view.hasOnClickListeners() && !view.hasOnLongClickListeners()) {
+            } else if (view.visibility != View.VISIBLE) {
+                // Hidden views (e.g. Settings' btnCheckUpdate, kept
+                // GONE for the self-test's existence checks) cannot
+                // be pressed — they are not dead buttons. Skip them
+                // instead of querying listeners on them.
+                continue
+            } else if (!view.hasOnClickListeners() && !hasLongClickListener(view)) {
                 // No listener at all: pressing it can do nothing.
                 // (btnUnlock works by long-click — that counts.)
                 faults += "$entryName:no-handler"

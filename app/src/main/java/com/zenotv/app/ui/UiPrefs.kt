@@ -1,6 +1,5 @@
 package com.zenotv.app.ui
 
-import android.content.Context
 import com.zenotv.app.Prefs
 
 /**
@@ -13,8 +12,9 @@ import com.zenotv.app.Prefs
  * the UI and the PlayerController could disagree about the same
  * setting (two sources of truth). Now every §35 value lives in
  * exactly one place: [Prefs]. The API below is unchanged, so no
- * call site had to move; only [lastRailSection] still uses the UI
- * file, because it is pure UI navigation memory, not a §35 setting.
+ * call site had to move. (v1.0.4: the leftover UI file and its only
+ * key, lastRailSection, were deleted — written on every rail tap,
+ * never read anywhere.)
  *
  * Language: FR default, AR (RTL) / EN (LTR). Engine mode: DEFAULT
  * (ExoPlayer -> VLC -> mpv chain) / EXO / VLC / MPV. mpv is a real
@@ -69,24 +69,6 @@ object UiPrefs {
     var newPackagesVisible: Boolean
         get() = Prefs.newPackagesVisible
         set(v) { Prefs.newPackagesVisible = v }
-
-    // --- UI-only navigation memory (not a §35 setting) ---
-    private const val NAME = "zeno_tv_ui_prefs"
-
-    private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-
-    /** Last selected rail section, for focus memory across screens. */
-    var lastRailSection: String
-        get() = prefs(appContext()).getString("last_rail", "live") ?: "live"
-        set(v) = prefs(appContext()).edit().putString("last_rail", v).apply()
-
-    private var ctx: Context? = null
-    fun init(context: Context) {
-        ctx = context.applicationContext
-        Prefs.init(context)
-    }
-    private fun appContext(): Context = ctx ?: com.zenotv.app.ZenoTvApp.instance
 }
 
 /** In-memory session state only (never persisted, never leaves the device). */
@@ -96,8 +78,6 @@ object UiSession {
     var currentChannelTitle: String? = null
     /** Toast "Non disponible ici" — once per session (rule 14). */
     var deadButtonToastShown = false
-    /** Toast "microphone non disponible" — once per session (rule 15). */
-    var micToastShown = false
     var lastZapMs = 0L
     var lastHeavyActionMs = 0L
 

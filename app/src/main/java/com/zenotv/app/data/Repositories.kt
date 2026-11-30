@@ -69,20 +69,26 @@ class ProfileRepository(private val db: AppDatabase) {
     suspend fun create(
         name: String, sourceType: SourceType, sourceRef: String
     ): Result<ProfileEntity> {
-        if (profiles.count() >= MAX_PROFILES) {
-            return Result.failure(
-                IllegalStateException("Limite de 20 profils atteinte")
-            )
+        // Check + insert inside ONE transaction (v1.0.4): two
+        // simultaneous creates could otherwise both pass the
+        // 20-profile check and push the count to 21.
+        return db.withTransaction {
+            if (profiles.count() >= MAX_PROFILES) {
+                Result.failure(
+                    IllegalStateException("Limite de 20 profils atteinte")
+                )
+            } else {
+                val profile = ProfileEntity(
+                    id = UUID.randomUUID().toString(),
+                    name = name.ifBlank { "Liste" },
+                    sourceType = sourceType.name,
+                    sourceRef = sourceRef,
+                    enabled = true
+                )
+                profiles.upsert(profile)
+                Result.success(profile)
+            }
         }
-        val profile = ProfileEntity(
-            id = UUID.randomUUID().toString(),
-            name = name.ifBlank { "Liste" },
-            sourceType = sourceType.name,
-            sourceRef = sourceRef,
-            enabled = true
-        )
-        profiles.upsert(profile)
-        return Result.success(profile)
     }
 
     suspend fun rename(id: String, name: String) {
@@ -97,6 +103,10 @@ class ProfileRepository(private val db: AppDatabase) {
     suspend fun delete(id: String) {
         db.withTransaction {
             favorites.deleteForProfile(id)
+            // Watch history rows of this profile's items go with it
+            // (v1.0.4: they used to stay orphaned, pointing at
+            // deleted ids, still shown in history).
+            db.historyDao().deleteForProfile(id)
             profiles.delete(id) // FK cascade removes packages + content.
         }
     }
@@ -123,17 +133,23 @@ class ManagementRepository(private val db: AppDatabase) {
         catalog.mergedPackages(kind.name).filter { it.hidden }
 
     suspend fun setPackagesHidden(ids: List<String>, hidden: Boolean) {
-        for (id in ids) {
-            catalog.packageById(id)?.let {
-                catalog.updatePackage(it.copy(hidden = hidden))
+        // One transaction (v1.0.4): a crash mid-loop used to leave
+        // half the packages in the new state and half in the old one.
+        db.withTransaction {
+            for (id in ids) {
+                catalog.packageById(id)?.let {
+                    catalog.updatePackage(it.copy(hidden = hidden))
+                }
             }
         }
     }
 
     suspend fun setPackagesLocked(ids: List<String>, locked: Boolean) {
-        for (id in ids) {
-            catalog.packageById(id)?.let {
-                catalog.updatePackage(it.copy(locked = locked))
+        db.withTransaction {
+            for (id in ids) {
+                catalog.packageById(id)?.let {
+                    catalog.updatePackage(it.copy(locked = locked))
+                }
             }
         }
     }
@@ -144,10 +160,12 @@ class ManagementRepository(private val db: AppDatabase) {
      * relative order inside the block).
      */
     suspend fun reorderPackages(orderedIds: List<String>) {
-        orderedIds.forEachIndexed { index, id ->
-            catalog.packageById(id)?.let {
-                if (it.sortOrder != index) {
-                    catalog.updatePackage(it.copy(sortOrder = index))
+        db.withTransaction {
+            orderedIds.forEachIndexed { index, id ->
+                catalog.packageById(id)?.let {
+                    if (it.sortOrder != index) {
+                        catalog.updatePackage(it.copy(sortOrder = index))
+                    }
                 }
             }
         }
@@ -182,44 +200,76 @@ class ManagementRepository(private val db: AppDatabase) {
             val movies = catalog.moviesByPackage(packageId)
             val series = catalog.seriesByPackage(packageId)
             val nextSort = mutableMapOf<String, Int>()
-            suspend fun endOf(originPackageId: String): Int {
-                val cur = nextSort[originPackageId]
+            // Next free sortOrder at the END of [destId], caching the
+            // running value so a batch of moved items keeps its order.
+            suspend fun endOf(destId: String): Int {
+                val cur = nextSort[destId]
                 if (cur != null) return cur
                 val max = (
-                    catalog.channelsByPackage(originPackageId).map { it.sortOrder } +
-                        catalog.moviesByPackage(originPackageId).map { it.sortOrder } +
-                        catalog.seriesByPackage(originPackageId).map { it.sortOrder }
+                    catalog.channelsByPackage(destId).map { it.sortOrder } +
+                        catalog.moviesByPackage(destId).map { it.sortOrder } +
+                        catalog.seriesByPackage(destId).map { it.sortOrder }
                     ).maxOrNull() ?: -1
-                nextSort[originPackageId] = max + 1
+                nextSort[destId] = max + 1
                 return max + 1
             }
+            // Where an item returns to: its origin package — unless
+            // that package is gone (legacy/corrupt row), in which
+            // case the profile's default package ("Sans groupe"),
+            // created if needed. Never a dangling packageId (v1.0.4).
+            suspend fun destinationFor(kind: PackageKind, originPackageId: String): String {
+                if (catalog.packageById(originPackageId) != null) return originPackageId
+                return defaultPackageId(pkg.profileId, kind)
+            }
             for (c in channels) {
-                val sort = endOf(c.originPackageId)
-                nextSort[c.originPackageId] = sort + 1
+                val destId = destinationFor(PackageKind.CHANNEL, c.originPackageId)
+                val sort = endOf(destId)
+                nextSort[destId] = sort + 1
                 catalog.updateChannel(
-                    c.copy(packageId = c.originPackageId, sortOrder = sort)
+                    c.copy(packageId = destId, sortOrder = sort)
                 )
                 moved++
             }
             for (m in movies) {
-                val sort = endOf(m.originPackageId)
-                nextSort[m.originPackageId] = sort + 1
+                val destId = destinationFor(PackageKind.MOVIE, m.originPackageId)
+                val sort = endOf(destId)
+                nextSort[destId] = sort + 1
                 catalog.updateMovie(
-                    m.copy(packageId = m.originPackageId, sortOrder = sort)
+                    m.copy(packageId = destId, sortOrder = sort)
                 )
                 moved++
             }
             for (s in series) {
-                val sort = endOf(s.originPackageId)
-                nextSort[s.originPackageId] = sort + 1
+                val destId = destinationFor(PackageKind.SERIES, s.originPackageId)
+                val sort = endOf(destId)
+                nextSort[destId] = sort + 1
                 catalog.updateSeries(
-                    s.copy(packageId = s.originPackageId, sortOrder = sort)
+                    s.copy(packageId = destId, sortOrder = sort)
                 )
                 moved++
             }
             catalog.deletePackage(packageId)
         }
         return moved
+    }
+
+    /** The profile's default package ("Sans groupe") for a kind —
+     *  found, or created at the end of the list. */
+    private suspend fun defaultPackageId(profileId: String, kind: PackageKind): String {
+        catalog.packagesByProfile(profileId)
+            .firstOrNull {
+                it.kind == kind.name && it.sourcePackageId == "Sans groupe" &&
+                    !it.userCreated
+            }?.let { return it.id }
+        val sort = catalog.maxPackageSortOrder(profileId, kind.name) + 1
+        val pkg = PackageEntity(
+            id = UUID.randomUUID().toString(),
+            profileId = profileId, sourcePackageId = "Sans groupe",
+            name = "Sans groupe", kind = kind.name,
+            sortOrder = sort, originSortOrder = sort
+        )
+        catalog.upsertPackage(pkg)
+        return pkg.id
     }
 
     // -- channels --
@@ -233,19 +283,25 @@ class ManagementRepository(private val db: AppDatabase) {
         catalog.visibleChannelsByPackage(packageId)
 
     suspend fun setChannelsHidden(ids: List<String>, hidden: Boolean) {
-        for (id in ids) {
-            catalog.channelById(id)?.let {
-                catalog.updateChannel(it.copy(hidden = hidden))
+        // One transaction (v1.0.4): a crash mid-loop used to leave
+        // half the channels in the new state and half in the old one.
+        db.withTransaction {
+            for (id in ids) {
+                catalog.channelById(id)?.let {
+                    catalog.updateChannel(it.copy(hidden = hidden))
+                }
             }
         }
     }
 
     /** Save an explicit channel order inside its package (block moves included). */
     suspend fun reorderChannels(orderedIds: List<String>) {
-        orderedIds.forEachIndexed { index, id ->
-            catalog.channelById(id)?.let {
-                if (it.sortOrder != index) {
-                    catalog.updateChannel(it.copy(sortOrder = index))
+        db.withTransaction {
+            orderedIds.forEachIndexed { index, id ->
+                catalog.channelById(id)?.let {
+                    if (it.sortOrder != index) {
+                        catalog.updateChannel(it.copy(sortOrder = index))
+                    }
                 }
             }
         }
@@ -254,19 +310,24 @@ class ManagementRepository(private val db: AppDatabase) {
     /**
      * Move channels to another package: they leave the old one and
      * enter at the END of the new one, keeping their relative order.
+     * The target must be a CHANNEL package — a channel moved into a
+     * film/series package would vanish from every screen (v1.0.4).
      */
     suspend fun moveChannels(ids: List<String>, targetPackageId: String) {
-        catalog.packageById(targetPackageId) ?: return
-        var next = (
-            catalog.channelsByPackage(targetPackageId).map { it.sortOrder } +
-                catalog.moviesByPackage(targetPackageId).map { it.sortOrder } +
-                catalog.seriesByPackage(targetPackageId).map { it.sortOrder }
-            ).maxOrNull()?.plus(1) ?: 0
-        for (id in ids) {
-            catalog.channelById(id)?.let {
-                catalog.updateChannel(
-                    it.copy(packageId = targetPackageId, sortOrder = next++)
-                )
+        val target = catalog.packageById(targetPackageId) ?: return
+        if (target.kind != PackageKind.CHANNEL.name) return
+        db.withTransaction {
+            var next = (
+                catalog.channelsByPackage(targetPackageId).map { it.sortOrder } +
+                    catalog.moviesByPackage(targetPackageId).map { it.sortOrder } +
+                    catalog.seriesByPackage(targetPackageId).map { it.sortOrder }
+                ).maxOrNull()?.plus(1) ?: 0
+            for (id in ids) {
+                catalog.channelById(id)?.let {
+                    catalog.updateChannel(
+                        it.copy(packageId = targetPackageId, sortOrder = next++)
+                    )
+                }
             }
         }
     }
@@ -327,22 +388,36 @@ class FavoritesRepository(private val db: AppDatabase) {
         }
     }
 
+    // SQLite's variable limit is 999 on API 28: an IN (:ids) with
+    // more ids than that crashes (v1.0.4 — a user with >999 favorites
+    // crashed the Favori screen). Every favorites list is fetched in
+    // batches of 500, like the import's BATCH.
+    private companion object {
+        private const val IDS_BATCH = 500
+    }
+
     suspend fun favoriteChannels(): List<ChannelEntity> {
         val ids = favorites.byType(FavoriteKind.CHANNEL.name).map { it.itemId }
         if (ids.isEmpty()) return emptyList()
-        return catalog.channelsByIds(ids).sortedBy { it.name }
+        val out = mutableListOf<ChannelEntity>()
+        for (chunk in ids.chunked(IDS_BATCH)) out += catalog.channelsByIds(chunk)
+        return out.sortedBy { it.name }
     }
 
     suspend fun favoriteMovies(): List<MovieEntity> {
         val ids = favorites.byType(FavoriteKind.MOVIE.name).map { it.itemId }
         if (ids.isEmpty()) return emptyList()
-        return catalog.moviesByIds(ids).sortedBy { it.title }
+        val out = mutableListOf<MovieEntity>()
+        for (chunk in ids.chunked(IDS_BATCH)) out += catalog.moviesByIds(chunk)
+        return out.sortedBy { it.title }
     }
 
     suspend fun favoriteSeries(): List<SeriesEntity> {
         val ids = favorites.byType(FavoriteKind.SERIES.name).map { it.itemId }
         if (ids.isEmpty()) return emptyList()
-        return catalog.seriesByIds(ids).sortedBy { it.title }
+        val out = mutableListOf<SeriesEntity>()
+        for (chunk in ids.chunked(IDS_BATCH)) out += catalog.seriesByIds(chunk)
+        return out.sortedBy { it.title }
     }
 }
 

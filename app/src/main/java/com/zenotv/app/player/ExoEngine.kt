@@ -9,8 +9,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.NoOpCacheEvictor
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.common.audio.AudioProcessor
@@ -28,6 +29,7 @@ import com.zenotv.app.feature.AudioFxManager
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -77,18 +79,29 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     private var bufferProfile = StabilityManager.PROFILES.getValue(
         StabilityManager.NetworkClass.FAST
     )
-    private var positionJobLaunched = false
+    // The position loop's Job (v1.0.4): the old flag was never reset
+    // and the loop's scope was never cancelled, so the loop ran
+    // forever — even after release().
+    private var positionJob: Job? = null
+    /** The equalizer/night-mode manager (§29): one instance per
+     *  engine, attached to the player's audio session once the
+     *  player exists. Defaults are disabled + flat bands, so
+     *  attaching changes nothing audible until a UI exists (v1.0.4). */
+    private val audioFx = AudioFxManager()
     private var pendingSubtitleUri: String? = null
     /** Values set before prepare() (the controller sets speed/volume
      *  before the player exists) — applied once the player is built. */
     private var pendingSpeed = 1f
     private var pendingVolume = 1f
 
-    // Disk cache for timeshift / re-watch (technique 16).
+    // Disk cache for timeshift / re-watch (technique 16). Capped at
+    // 512 MiB with a real LRU evictor (v1.0.4): the old NoOp evictor
+    // grew without bound despite the comment claiming LRU. The plan
+    // states no size cap; 512 MiB is the documented choice.
     private val cache: SimpleCache by lazy {
         val dir = File(context.cacheDir, "exo_cache")
         SimpleCache(
-            dir, NoOpCacheEvictor(),
+            dir, LeastRecentlyUsedCacheEvictor(512L * 1024 * 1024),
             androidx.media3.database.StandaloneDatabaseProvider(context)
         )
     }
@@ -234,10 +247,35 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     private fun classify(e: PlaybackException): PlaybackError {
         return when (e.errorCode) {
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
-            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> PlaybackError.NETWORK
-            PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                PlaybackError.NETWORK
+            // Behind the live window: the stream moved on while the
+            // player was behind (plan §7 tech 41/70) — a NETWORK
+            // retry, which the controller restarts AT THE LIVE EDGE
+            // (v1.0.4: it used to fall to UNKNOWN and switch engines).
+            PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ->
+                PlaybackError.NETWORK
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
+                // A 401/403/404 is a dead source, not a network blip
+                // (plan §7 tech 36): escalate immediately, no silent
+                // retries and no engine switch — both are doomed.
+                // Any other status (5xx, …) is a network problem.
+                val code = (e.cause as? HttpDataSource.InvalidResponseCodeException)
+                    ?.responseCode
+                if (code == 401 || code == 403 || code == 404) {
+                    PlaybackError.SOURCE_NOT_FOUND
+                } else {
+                    PlaybackError.NETWORK
+                }
+            }
+            // A missing file is a dead source, not a network blip.
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+                PlaybackError.SOURCE_NOT_FOUND
+            // A permission failure has no fitting kind: UNKNOWN —
+            // the coordinator switches once, then gives an honest
+            // message (v1.0.4: it used to say CORRUPT_FILE).
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION ->
+                PlaybackError.UNKNOWN
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> PlaybackError.CORRUPT_FILE
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
@@ -362,6 +400,9 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         val p = buildPlayer(source.headers)
         player = p
         surfaceView?.let { p.setVideoSurfaceView(it) }
+        // Attach the equalizer to this player's audio session (§29).
+        // Defaults: disabled + flat bands — no audible change.
+        try { audioFx.attach(p.audioSessionId) } catch (_: Throwable) {}
         p.setMediaItem(builder.build(), startPositionMs)
         p.prepare()
         p.playWhenReady = true
@@ -388,9 +429,8 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun startPositionLoop() {
-        if (positionJobLaunched) return
-        positionJobLaunched = true
-        scope.launch {
+        if (positionJob?.isActive == true) return
+        positionJob = scope.launch {
             var lastPos = -1L
             while (isActive) {
                 delay(500)
@@ -426,6 +466,8 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun releasePlayer() {
+        positionJob?.cancel()
+        positionJob = null
         try { player?.removeListener(exoListener) } catch (_: Throwable) {}
         try { player?.release() } catch (_: Throwable) {}
         player = null
@@ -457,12 +499,15 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
 
     override fun selectAudioTrack(id: String?) {
         val p = player ?: return
+        // Keep the play state (v1.0.4): changing the audio track
+        // used to force playWhenReady = true, resuming a paused video.
+        val wasPlaying = p.playWhenReady
         val params = trackSelector.buildUponParameters()
         // Match by language (contract §14), looked up from the published list.
         val lang = id?.let { wanted -> lastAudioTracks.firstOrNull { it.id == wanted }?.language }
         params.setPreferredAudioLanguage(lang)
         trackSelector.parameters = params.build()
-        p.playWhenReady = true
+        p.playWhenReady = wasPlaying
     }
 
     override fun selectSubtitleTrack(id: String?) {

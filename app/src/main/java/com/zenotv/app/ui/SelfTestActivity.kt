@@ -9,6 +9,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
 import com.zenotv.app.player.MpvProbe
+import com.zenotv.app.player.VlcProbe
 import com.zenotv.app.report.ErrorReporter
 import com.zenotv.app.selftest.SelfTest
 import kotlinx.coroutines.Dispatchers
@@ -100,13 +101,18 @@ class SelfTestActivity : FullScreenActivity() {
             val (mpvOk, mpvDetail) = withContext(Dispatchers.IO) {
                 MpvProbe.probe(this@SelfTestActivity)
             }
+            // VLC native probe (v1.0.4): libVLC load + throwaway
+            // init/destroy — the same real check the mpv probe does.
+            val (vlcOk, vlcDetail) = withContext(Dispatchers.IO) {
+                VlcProbe.probe(this@SelfTestActivity)
+            }
             val byId = result.checks.associateBy { it.id }
             // Group the real checks under the 7 spec headings.
             applyGroup(0, listOf("exo", "vlc", "pipeline", "coexist"), byId)
-            // Fold the mpv probe into the engine row.
-            rows[0].detail = listOf(rows[0].detail, "mpv: $mpvDetail")
+            // Fold the native probes into the engine row.
+            rows[0].detail = listOf(rows[0].detail, "mpv: $mpvDetail", "vlc: $vlcDetail")
                 .filter { it.isNotBlank() }.joinToString("; ")
-            if (!mpvOk) rows[0].status = TestStatus.FAIL
+            if (!mpvOk || !vlcOk) rows[0].status = TestStatus.FAIL
             applyGroup(1, listOf("dns"), byId)
             applyGroup(2, listOf("network", "update", "reporter"), byId)
             applyGroup(3, listOf("exo", "vlc"), byId)

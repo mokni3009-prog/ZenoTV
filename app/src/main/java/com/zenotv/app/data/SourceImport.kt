@@ -122,9 +122,19 @@ object SourceImporter {
      * message, no SQL, no URL) for diagnostics. UI-only, and the
      * import path still never calls ErrorReporter.
      */
-    internal fun safeImportMessage(e: Exception): String {
-        android.util.Log.e("SourceImporter", "import failed: ${e.javaClass.simpleName}")
-        return when (e) {
+    internal fun safeImportMessage(e: Exception): String = safeImportMessage(e as Throwable)
+
+    /**
+     * Throwable overload (v1.0.4): an Error during import (e.g. an
+     * OutOfMemoryError on a 150 000-entry list) must surface as a
+     * clear Failed message — never kill the process silently and
+     * strand the user on an empty Live TV that looks like success.
+     * Only the error TYPE is logged, never the message (it can
+     * embed SQL or a URL).
+     */
+    internal fun safeImportMessage(t: Throwable): String {
+        android.util.Log.e("SourceImporter", "import failed: ${t.javaClass.simpleName}")
+        return when (t) {
             is android.database.sqlite.SQLiteException ->
                 "Échec de l'enregistrement : veuillez réessayer"
             is java.io.IOException ->
@@ -149,6 +159,18 @@ object SourceImporter {
             }
         } catch (_: Exception) {
             ""
+        }
+    }
+
+    /** True when the buffered stream holds zero bytes (mark/reset peek). */
+    private fun isEmptyBody(stream: java.io.BufferedInputStream): Boolean {
+        return try {
+            stream.mark(1)
+            val b = stream.read()
+            stream.reset()
+            b < 0
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -190,6 +212,13 @@ object SourceImporter {
         // pinned rather than left implicit).
         .followRedirects(true)
         .followSslRedirects(true)
+        // v1.0.4: EXACTLY one request per import — no automatic
+        // retry. The provider server answers 884 intermittently
+        // (rate-limit / instability, seen 2026-11-30: one 200 with
+        // a real list, then 884 + empty body most of the time);
+        // fast repeated retries can only trigger its ban. On
+        // failure the user retries manually from the add screen.
+        .retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
@@ -375,6 +404,21 @@ object SourceImporter {
                 // text. Runs on BOTH paths — TS bytes / a video
                 // Content-Type can only be a stream, never an error page.
                 val buffered = rawStream.buffered()
+                // v1.0.4: an EMPTY body is a failure, never a list —
+                // even on 884. The provider server answers 884 with
+                // 0 bytes most of the time (seen 2026-11-30: one 200
+                // with a real list, then 884 + empty body); there is
+                // nothing to parse, so accepting the code must not
+                // produce a phantom channel or an empty Live TV.
+                if (isEmptyBody(buffered)) {
+                    val msg = if (resp.code == HTTP_884_ACCEPTED) {
+                        "Le serveur a refusé (HTTP 884) — réponse vide"
+                    } else {
+                        "Réponse vide du serveur"
+                    }
+                    onProgress(ImportProgress.Failed(msg))
+                    return@withContext null
+                }
                 val forceSingle =
                     looksLikeRawStream(buffered, resp.header("Content-Type"))
                 val reader = playlistReader(buffered, resp.header("Content-Type"))
@@ -390,7 +434,11 @@ object SourceImporter {
                 }
                 importReader(profileId, url, reader, db, onProgress, httpFailure, forceSingle)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable, not just Exception (v1.0.4): an Error during
+            // import must land on the Failed path too — never escape
+            // as an uncaught error that kills the process and strands
+            // the user on an empty Live TV.
             onProgress(ImportProgress.Failed(safeImportMessage(e)))
             null
         }
@@ -429,10 +477,11 @@ object SourceImporter {
         }
         try {
             importReader(profileId, uri.toString(), reader, db, onProgress)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // Parse / load failures must land on the Failed path
             // (back to the add-list screen with a short message),
-            // never escape as an uncaught exception.
+            // never escape as an uncaught exception — and never as
+            // an uncaught Error either (v1.0.4).
             onProgress(ImportProgress.Failed(safeImportMessage(e)))
             null
         }
@@ -484,7 +533,7 @@ object SourceImporter {
                     val msg = if (httpFailure != null) {
                         val (code, snippet) = httpFailure
                         if (snippet.isNotEmpty()) "HTTP $code — $snippet"
-                        else "HTTP $code — réponse vide du serveur"
+                        else "Le serveur a refusé (HTTP $code) — réponse vide"
                     } else if (parsed.malformedLines > 0) {
                         "Liste illisible : ${parsed.malformedLines} entrée(s) sans adresse, " +
                             "aucune chaîne trouvée"
@@ -529,8 +578,42 @@ object SourceImporter {
             loaded = db.withTransaction {
                 loadIntoProfile(db, profileId, entries, discovered, onProgress)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             onProgress(ImportProgress.Failed(safeImportMessage(e)))
+            return null
+        }
+        // GOLDEN RULE (v1.0.4 — the 2026-11-30 empty-screens bug):
+        // the loading page must NEVER advance on a transaction
+        // receipt alone. Re-read the rows from the database AFTER
+        // the transaction committed — a fresh read, outside the
+        // transaction — and only report Done when the profile row
+        // exists AND the counts read back match the discovered
+        // counts AND at least one item is really stored. Any
+        // mismatch (a save that vanished, a wrong profileId, a
+        // write the transaction thought it made) is a FAILURE:
+        // back to the add screen with a clear message, never an
+        // empty Live TV that looks like success. The caller deletes
+        // the empty profile on Failed, so no phantom profile stays.
+        val committed = try {
+            val catalog = db.catalogDao()
+            val profile = db.profileDao().byId(profileId)
+            profile != null && SourceCounts(
+                channels = catalog.countChannelsByProfile(profileId),
+                films = catalog.countMoviesByProfile(profileId),
+                series = catalog.countSeriesByProfile(profileId),
+                packages = catalog.countProviderPackagesByProfile(profileId)
+            ) == discovered && discovered.itemsTotal > 0
+        } catch (e: Throwable) {
+            android.util.Log.e(
+                "SourceImporter",
+                "post-commit verify failed: ${e.javaClass.simpleName}"
+            )
+            false
+        }
+        if (!committed) {
+            onProgress(
+                ImportProgress.Failed("Échec de l'enregistrement : veuillez réessayer")
+            )
             return null
         }
         onProgress(ImportProgress.Done(discovered, loaded, malformed, true))
@@ -577,13 +660,14 @@ object SourceImporter {
         val existingPkgs = catalog.packagesByProfile(profileId)
         val pkgByKey = existingPkgs.filter { !it.userCreated }
             .associateBy { it.kind to it.sourcePackageId }
-        val pkgNameById = existingPkgs.associate { it.id to it.sourcePackageId }
-        val pkgKindById = existingPkgs.associate { it.id to it.kind }
+        // Seeded AFTER the matching queues are built (below): a new
+        // item's sortOrder must follow the highest ITEM sortOrder in
+        // its package, not the package's own sortOrder among packages
+        // (v1.0.4: a package at sortOrder 2 holding 500 channels gave
+        // every new channel sortOrder 3 — colliding with an existing
+        // row and bunching the new ones at the top of the package).
         val pkgSortNext = mutableMapOf<String, Int>()
-        for (pkg in existingPkgs) {
-            val cur = pkgSortNext[pkg.id] ?: 0
-            if (pkg.sortOrder >= cur) pkgSortNext[pkg.id] = pkg.sortOrder + 1
-        }
+        for (pkg in existingPkgs) pkgSortNext[pkg.id] = 0
         val maxPkgSort = mutableMapOf<String, Int>()
         for (pkg in existingPkgs) {
             val cur = maxPkgSort[pkg.kind] ?: -1
@@ -626,35 +710,60 @@ object SourceImporter {
         }
 
         // ---- existing items, keyed by natural key (occurrence queues) ----
+        // The key is (URL, title) — NEVER the current package (v1.0.4):
+        // the old key (URL + title + CURRENT package name) matched
+        // nothing when the provider renamed a package, or when the user
+        // had moved the item to their own package — so the row was
+        // deleted as stale (favorites and §41 edits died with it) and
+        // a brand-new row was created. The package is resolved at
+        // match time instead (see the insert loop): a row the user
+        // moved stays where they put it; a row still in its provider
+        // package follows the provider's current package.
         val channelQueue = mutableMapOf<String, ArrayDeque<ChannelEntity>>()
         for (c in catalog.channelsByProfile(profileId)) {
-            val g = pkgNameById[c.packageId]
-                ?: pkgKindById[c.packageId]?.let {
-                    defaultPackageName(PackageKind.valueOf(it))
-                } ?: defaultPackageName(PackageKind.CHANNEL)
-            val key = listOf(c.sourceUrl, c.name, g).joinToString("\u0001")
+            val key = listOf(c.sourceUrl, c.name).joinToString("\u0001")
             channelQueue.getOrPut(key) { ArrayDeque() }.addLast(c)
         }
         val movieQueue = mutableMapOf<String, ArrayDeque<MovieEntity>>()
         for (m in catalog.moviesByProfile(profileId)) {
-            val g = pkgNameById[m.packageId] ?: defaultPackageName(PackageKind.MOVIE)
-            val key = listOf(m.sourceUrl, m.title, g).joinToString("\u0001")
+            val key = listOf(m.sourceUrl, m.title).joinToString("\u0001")
             movieQueue.getOrPut(key) { ArrayDeque() }.addLast(m)
         }
         val seriesQueue = mutableMapOf<String, ArrayDeque<SeriesEntity>>()
         for (s in catalog.seriesByProfile(profileId)) {
-            val g = pkgNameById[s.packageId] ?: defaultPackageName(PackageKind.SERIES)
-            val key = listOf(s.title, g).joinToString("\u0001")
+            val key = s.title
             seriesQueue.getOrPut(key) { ArrayDeque() }.addLast(s)
         }
+        // Episodes of ALL series in batched queries (≤500 ids per
+        // statement — SQLite's variable limit), not one query per
+        // series (v1.0.4: thousands of series meant thousands of
+        // round-trips inside one transaction).
         val episodeQueues = mutableMapOf<String, MutableMap<String, ArrayDeque<EpisodeEntity>>>()
-        for (s in catalog.seriesByProfile(profileId)) {
-            val map = mutableMapOf<String, ArrayDeque<EpisodeEntity>>()
-            for (e in catalog.episodesBySeries(s.id)) {
+        for (s in seriesQueue.values.flatten()) {
+            episodeQueues[s.id] = mutableMapOf()
+        }
+        for (chunk in episodeQueues.keys.toList().chunked(BATCH)) {
+            for (e in catalog.episodesBySeriesIds(chunk)) {
                 val key = "${e.seasonNumber}:${e.episodeNumber}"
-                map.getOrPut(key) { ArrayDeque() }.addLast(e)
+                episodeQueues.getOrPut(e.seriesId) { mutableMapOf() }
+                    .getOrPut(key) { ArrayDeque() }.addLast(e)
             }
-            episodeQueues[s.id] = map
+        }
+
+        // Seed nextSort from the highest stored ITEM sortOrder per
+        // package (channels + films + series) — see the pkgSortNext
+        // note above.
+        for (c in channelQueue.values.flatten()) {
+            val cur = pkgSortNext[c.packageId] ?: 0
+            if (c.sortOrder + 1 > cur) pkgSortNext[c.packageId] = c.sortOrder + 1
+        }
+        for (m in movieQueue.values.flatten()) {
+            val cur = pkgSortNext[m.packageId] ?: 0
+            if (m.sortOrder + 1 > cur) pkgSortNext[m.packageId] = m.sortOrder + 1
+        }
+        for (s in seriesQueue.values.flatten()) {
+            val cur = pkgSortNext[s.packageId] ?: 0
+            if (s.sortOrder + 1 > cur) pkgSortNext[s.packageId] = s.sortOrder + 1
         }
 
         val channelUpserts = mutableListOf<ChannelEntity>()
@@ -711,15 +820,30 @@ object SourceImporter {
                     val pkg = ensurePackage(PackageKind.CHANNEL, groupOf(e, PackageKind.CHANNEL))
                     keptPackageIds += pkg.id
                     channelNumber++
-                    val key = listOf(e.url, e.title, groupOf(e, PackageKind.CHANNEL))
-                        .joinToString("\u0001")
+                    val key = listOf(e.url, e.title).joinToString("\u0001")
                     val old = channelQueue[key]?.removeFirstOrNull()
                     val origin = nextOrigin(pkg.id)
                     if (old != null) {
                         keptChannelIds += old.id
+                        // Package follow (v1.0.4): the row stays where
+                        // the USER put it (packageId != originPackageId
+                        // means the user moved it — a move survives
+                        // re-import), but when the row still sits in
+                        // its provider package it follows the
+                        // provider's current package — a renamed
+                        // package no longer orphans the row (its old
+                        // package row is deleted as stale below) and
+                        // no longer deletes it (favorites + §41 edits
+                        // survive a rename). A row that changes
+                        // package is appended at the end of the new
+                        // package.
+                        val moved = old.packageId == old.originPackageId &&
+                            old.packageId != pkg.id
                         channelUpserts += old.copy(
                             sourceUrl = e.url, name = e.title, logoUrl = e.logo,
                             channelNumber = channelNumber,
+                            packageId = if (moved) pkg.id else old.packageId,
+                            sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
                             originSortOrder = origin, originPackageId = pkg.id
                         )
                     } else {
@@ -736,14 +860,18 @@ object SourceImporter {
                 ContentKind.FILM -> {
                     val pkg = ensurePackage(PackageKind.MOVIE, groupOf(e, PackageKind.MOVIE))
                     keptPackageIds += pkg.id
-                    val key = listOf(e.url, e.title, groupOf(e, PackageKind.MOVIE))
-                        .joinToString("\u0001")
+                    val key = listOf(e.url, e.title).joinToString("\u0001")
                     val old = movieQueue[key]?.removeFirstOrNull()
                     val origin = nextOrigin(pkg.id)
                     if (old != null) {
                         keptMovieIds += old.id
+                        // Same package-follow rule as channels (see above).
+                        val moved = old.packageId == old.originPackageId &&
+                            old.packageId != pkg.id
                         movieUpserts += old.copy(
                             sourceUrl = e.url, title = e.title, posterUrl = e.logo,
+                            packageId = if (moved) pkg.id else old.packageId,
+                            sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
                             originSortOrder = origin, originPackageId = pkg.id
                         )
                     } else {
@@ -770,7 +898,7 @@ object SourceImporter {
             val pkg = ensurePackage(PackageKind.SERIES, groupOf(first, PackageKind.SERIES))
             keptPackageIds += pkg.id
             val base = first.seriesTitle ?: first.title
-            val key = listOf(base, groupOf(first, PackageKind.SERIES)).joinToString("\u0001")
+            val key = base
             val old = seriesQueue[key]?.removeFirstOrNull()
             val origin = nextOrigin(pkg.id)
             val seriesId: String
@@ -778,8 +906,13 @@ object SourceImporter {
             if (old != null) {
                 seriesId = old.id
                 keptSeriesIds += old.id
+                // Same package-follow rule as channels (see above).
+                val moved = old.packageId == old.originPackageId &&
+                    old.packageId != pkg.id
                 seriesUpserts += old.copy(
                     sourceUrl = first.url, title = base, posterUrl = first.logo,
+                    packageId = if (moved) pkg.id else old.packageId,
+                    sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
                     originSortOrder = origin, originPackageId = pkg.id
                 )
             } else {
@@ -820,7 +953,10 @@ object SourceImporter {
             val idx = seriesUpserts.indexOfLast { it.id == seriesId }
             if (idx >= 0) {
                 val s = seriesUpserts[idx]
-                seriesUpserts[idx] = s.copy(seasonsCount = maxOf(s.seasonsCount, maxSeason))
+                // The fresh import IS the truth: a season the provider
+                // removed must drop the count (the old maxOf() kept a
+                // removed season displayed forever, v1.0.4).
+                seriesUpserts[idx] = s.copy(seasonsCount = maxSeason)
             }
         }
         onProgress(ImportProgress.Loading(processed, totalItems))

@@ -518,7 +518,7 @@ class AddListActivity : FullScreenActivity() {
             errorText.text = getString(
                 R.string.ui_error_import,
                 if (!p.exactMatch) getString(R.string.ui_error_incomplete)
-                else "Liste vide : aucune chaîne, aucun film, aucune série trouvée"
+                else getString(R.string.ui_error_empty_list)
             )
             return
         }

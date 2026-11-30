@@ -603,6 +603,19 @@ interface CatalogDao {
     )
     suspend fun episodesBySeries(seriesId: String): List<EpisodeEntity>
 
+    /**
+     * All episodes of many series in ONE query (chunked by the
+     * caller to ≤500 ids — SQLite's variable limit). The import
+     * used to call [episodesBySeries] once per series (N+1 queries
+     * inside one transaction; thousands of round-trips on a big
+     * list, v1.0.4).
+     */
+    @Query(
+        "SELECT * FROM episodes WHERE seriesId IN (:seriesIds) " +
+            "ORDER BY seriesId ASC, seasonNumber ASC, episodeNumber ASC"
+    )
+    suspend fun episodesBySeriesIds(seriesIds: List<String>): List<EpisodeEntity>
+
     @Query(
         "SELECT * FROM episodes WHERE title LIKE '%' || :q || '%' ORDER BY title ASC"
     )
@@ -639,21 +652,28 @@ interface CatalogDao {
     )
     suspend fun resetPackagesManagement(profileId: String)
 
+    // packageId returns to the origin package ONLY when that package
+    // still exists (v1.0.4): a legacy/corrupt row whose origin
+    // package is gone used to be assigned a dangling packageId and
+    // vanish from every screen — it now stays where it is.
     @Query(
         "UPDATE channels SET hidden = 0, sortOrder = originSortOrder, " +
-            "packageId = originPackageId WHERE profileId = :profileId"
+            "packageId = CASE WHEN EXISTS (SELECT 1 FROM packages WHERE id = originPackageId) " +
+            "THEN originPackageId ELSE packageId END WHERE profileId = :profileId"
     )
     suspend fun resetChannelsManagement(profileId: String)
 
     @Query(
         "UPDATE movies SET hidden = 0, sortOrder = originSortOrder, " +
-            "packageId = originPackageId WHERE profileId = :profileId"
+            "packageId = CASE WHEN EXISTS (SELECT 1 FROM packages WHERE id = originPackageId) " +
+            "THEN originPackageId ELSE packageId END WHERE profileId = :profileId"
     )
     suspend fun resetMoviesManagement(profileId: String)
 
     @Query(
         "UPDATE series SET hidden = 0, sortOrder = originSortOrder, " +
-            "packageId = originPackageId WHERE profileId = :profileId"
+            "packageId = CASE WHEN EXISTS (SELECT 1 FROM packages WHERE id = originPackageId) " +
+            "THEN originPackageId ELSE packageId END WHERE profileId = :profileId"
     )
     suspend fun resetSeriesManagement(profileId: String)
 
@@ -662,19 +682,22 @@ interface CatalogDao {
 
     @Query(
         "UPDATE channels SET hidden = 0, sortOrder = originSortOrder, " +
-            "packageId = originPackageId"
+            "packageId = CASE WHEN EXISTS (SELECT 1 FROM packages WHERE id = originPackageId) " +
+            "THEN originPackageId ELSE packageId END"
     )
     suspend fun resetAllChannelsManagement()
 
     @Query(
         "UPDATE movies SET hidden = 0, sortOrder = originSortOrder, " +
-            "packageId = originPackageId"
+            "packageId = CASE WHEN EXISTS (SELECT 1 FROM packages WHERE id = originPackageId) " +
+            "THEN originPackageId ELSE packageId END"
     )
     suspend fun resetAllMoviesManagement()
 
     @Query(
         "UPDATE series SET hidden = 0, sortOrder = originSortOrder, " +
-            "packageId = originPackageId"
+            "packageId = CASE WHEN EXISTS (SELECT 1 FROM packages WHERE id = originPackageId) " +
+            "THEN originPackageId ELSE packageId END"
     )
     suspend fun resetAllSeriesManagement()
 }
@@ -716,6 +739,18 @@ interface HistoryDao {
 
     @Query("SELECT * FROM watch_history ORDER BY watchedAt DESC LIMIT 50")
     suspend fun history(): List<WatchHistoryEntity>
+
+    /**
+     * Delete the history rows of one profile's items (channels /
+     * films / series). Profile deletion used to leave them orphaned
+     * — rows pointing at deleted ids, still shown in history (v1.0.4).
+     */
+    @Query(
+        "DELETE FROM watch_history WHERE itemId IN (SELECT id FROM channels WHERE profileId = :profileId) " +
+            "OR itemId IN (SELECT id FROM movies WHERE profileId = :profileId) " +
+            "OR itemId IN (SELECT id FROM series WHERE profileId = :profileId)"
+    )
+    suspend fun deleteForProfile(profileId: String)
 
     @Query("DELETE FROM watch_history")
     suspend fun clear()
@@ -1018,16 +1053,21 @@ class LegacyLibraryDao(
             ContentKind.EPISODE.name -> {
                 // Episodes need a series; the legacy id carried the series title.
                 val seriesTitle = item.seriesId ?: item.title
+                // No package, no orphan: like the channel/film/series
+                // branches above, a null package aborts the upsert
+                // instead of creating a series with packageId = ""
+                // (a ghost package no screen can show, v1.0.4).
                 val pkg = resolvePackage(profileId, PackageKind.SERIES.name, item.category)
+                    ?: return
                 val seriesId = catalog.seriesByProfile(profileId)
                     .firstOrNull { it.title == seriesTitle }?.id
                     ?: java.util.UUID.randomUUID().toString().also { newId ->
                         catalog.upsertSeries(
                             SeriesEntity(
                                 id = newId, profileId = profileId,
-                                packageId = pkg?.id ?: "",
+                                packageId = pkg.id,
                                 title = seriesTitle,
-                                originPackageId = pkg?.id ?: ""
+                                originPackageId = pkg.id
                             )
                         )
                     }
@@ -1181,7 +1221,15 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "zeno-tv.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                // NO fallbackToDestructiveMigration (v1.0.4): a
+                // destructive fallback would wipe every profile, list,
+                // favorite and §41 edit the first time the schema
+                // version rises — directly against the coach's rule
+                // "old lists are never deleted". Any future version
+                // bump MUST ship an explicit Migration; without one
+                // Room fails loudly at open (a build-time signal)
+                // instead of silently deleting the user's data.
+                ).build().also { INSTANCE = it }
             }
         }
     }

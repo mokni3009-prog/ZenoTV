@@ -15,6 +15,7 @@ import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
 import com.zenotv.app.data.ContentKind
 import com.zenotv.app.data.LibraryItemEntity
+import com.zenotv.app.player.EngineRouter
 import com.zenotv.app.player.EngineState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -88,17 +89,22 @@ class FavoritesActivity : FullScreenActivity() {
         }
 
         previewSurface.setOnClickListener {
-            selectedChannel?.let { ContentStore.openPlayer(this, it, isLive = true) }
+            selectedChannel?.let {
+                if (isPlayableChannel(it)) ContentStore.openPlayer(this, it, isLive = true)
+                else noStreamToast()
+            }
         }
         findViewById<View>(R.id.btnGoLive).setOnClickListener { goTo(LiveTvActivity::class.java) }
         findViewById<View>(R.id.btnGoMovies).setOnClickListener {
             startActivity(Intent(this, VodActivity::class.java).apply {
                 putExtra(VodActivity.EXTRA_MODE, VodActivity.MODE_MOVIES)
+                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             })
         }
         findViewById<View>(R.id.btnGoSeries).setOnClickListener {
             startActivity(Intent(this, VodActivity::class.java).apply {
                 putExtra(VodActivity.EXTRA_MODE, VodActivity.MODE_SERIES)
+                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             })
         }
         installDoubleBackExit()
@@ -166,6 +172,14 @@ class FavoritesActivity : FullScreenActivity() {
 
     private fun onChannelClick(item: LibraryItemEntity) {
         if (item.id == selectedChannel?.id) {
+            // Second click: full player — but NEVER for a channel
+            // with no stream (v1.0.4: the same phantom row that
+            // crashed Live TV in v1.0.1 crashed from Favorites too,
+            // which had no guard at all).
+            if (!isPlayableChannel(item)) {
+                noStreamToast()
+                return
+            }
             openingPlayer = true
             ContentStore.openPlayer(this, item, isLive = true)
         } else {
@@ -183,8 +197,28 @@ class FavoritesActivity : FullScreenActivity() {
         previewArtIni.text = PosterArt.initialsFor(item.title, item.category)
         previewArt.visibility = View.VISIBLE
         previewArtIni.visibility = View.VISIBLE
-        ZenoTvApp.controller.attachSurface(previewSurface)
-        ZenoTvApp.controller.play(ContentStore.playSourceOf(item, isLive = true))
+        // Same guard as Live TV (v1.0.1 crash fix): never hand an
+        // unplayable URI to an engine, and never let an engine
+        // failure kill this activity.
+        if (!isPlayableChannel(item)) {
+            try { ZenoTvApp.controller.stop() } catch (_: Throwable) { }
+            return
+        }
+        try {
+            ZenoTvApp.controller.attachSurface(previewSurface)
+            ZenoTvApp.controller.play(ContentStore.playSourceOf(item, isLive = true))
+        } catch (t: Throwable) {
+            try { ZenoTvApp.controller.stop() } catch (_: Throwable) { }
+        }
+    }
+
+    /** True when the channel carries a stream address an engine may
+     *  be handed (see EngineRouter.isPlayableUri). */
+    private fun isPlayableChannel(item: LibraryItemEntity): Boolean =
+        EngineRouter.isPlayableUri(item.uri)
+
+    private fun noStreamToast() {
+        Toast.makeText(this, R.string.error_play, Toast.LENGTH_SHORT).show()
     }
 
     private fun removeFavorite(item: LibraryItemEntity) {
@@ -212,6 +246,10 @@ class FavoritesActivity : FullScreenActivity() {
             this, item.title,
             listOf(
                 getString(R.string.ui_ctx_read) to {
+                    if (!isPlayableChannel(item)) {
+                        noStreamToast()
+                        return@to
+                    }
                     openingPlayer = true
                     ContentStore.openPlayer(this, item, isLive = true)
                 },

@@ -79,8 +79,11 @@ object DnsConfig {
     private class BootstrapDns(private val provider: Provider) : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             if (!hostname.equals(provider.dohHost, ignoreCase = true)) {
+                // Privacy (v1.0.4): the hostname is NEVER embedded
+                // in an exception message — another caller (e.g. an
+                // engine) could log or send it verbatim.
                 throw UnknownHostException(
-                    "DNS : résolution système interdite ($hostname)"
+                    "DNS : résolution système interdite"
                 )
             }
             return provider.ips.map { ip ->
@@ -116,7 +119,6 @@ object DnsConfig {
         override fun lookup(hostname: String): List<InetAddress> {
             val selected = selectedProvider()
             val ordered = listOf(selected) + Provider.values().filter { it != selected }
-            var lastError: Exception? = null
             for (provider in ordered) {
                 try {
                     val addresses = dohByProvider.getValue(provider).lookup(hostname)
@@ -125,13 +127,13 @@ object DnsConfig {
                         return addresses
                     }
                 } catch (e: Exception) {
-                    lastError = e
+                    // Try the other provider; the final error stays
+                    // generic (no hostname, no cause — privacy).
                 }
             }
             throw UnknownHostException(
                 "DNS : les deux fournisseurs (Google et Cloudflare) " +
-                    "n'ont pas répondu pour $hostname — vérifiez la connexion. " +
-                    "Cause : ${lastError?.message}"
+                    "n'ont pas répondu — vérifiez la connexion."
             )
         }
     }

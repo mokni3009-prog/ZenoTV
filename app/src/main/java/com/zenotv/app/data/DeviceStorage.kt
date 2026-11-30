@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.zenotv.app.Prefs
 import java.io.File
@@ -49,6 +50,8 @@ import java.util.Locale
  */
 object DeviceStorage {
 
+    private const val TAG = "DeviceStorage"
+
     const val FOLDER_NAME = "Zeno TV"
 
     val SUBFOLDERS = listOf("Playlists", "Covers", "Backups", "Logs")
@@ -90,10 +93,19 @@ object DeviceStorage {
      * Intent for the system All-files-access page (Android 11+).
      * The first-launch window explains in plain words why the app
      * asks, then opens this page; "Plus tard" never blocks the app.
+     * Below API 30 the action does not exist — fall back to the app
+     * details page (v1.0.4: no callers yet, but an unguarded intent
+     * would crash if ever used on an old phone).
      */
     fun allFilesAccessIntent(context: Context): Intent =
-        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-            data = Uri.parse("package:${context.packageName}")
+        if (Build.VERSION.SDK_INT >= 30) {
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
         }
 
     /** A playlist file inside Playlists/ (exported m3u lists live here). */
@@ -117,7 +129,10 @@ object DeviceStorage {
                 File(file.path + "-wal").delete()
                 File(file.path + "-shm").delete()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // v1.0.4: a silent failure here used to hide a broken
+            // backup rotation (the disk could fill up unnoticed).
+            Log.e(TAG, "pruneOldBackups failed", e)
         }
     }
 
@@ -154,7 +169,9 @@ object DeviceStorage {
             Prefs.lastDbBackupMs = System.currentTimeMillis()
             writeLog(context, "backup", "Base sauvegardée : ${dest.name}")
             dest
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // v1.0.4: a silent null hid "the backup never ran".
+            Log.e(TAG, "backupDatabase failed", e)
             null
         }
     }
@@ -162,7 +179,9 @@ object DeviceStorage {
     /** Automatic backup on launch, at most once a day. */
     fun backupIfDue(context: Context) {
         if (System.currentTimeMillis() - Prefs.lastDbBackupMs >= BACKUP_INTERVAL_MS) {
-            backupDatabase(context)
+            if (backupDatabase(context) == null) {
+                Log.e(TAG, "backupIfDue: backup failed, will retry tomorrow")
+            }
         }
     }
 
@@ -172,7 +191,8 @@ object DeviceStorage {
             val logs = subfolder(context, "Logs").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
             File(logs, "zeno-tv.log").appendText("[$stamp] $tag: $message\n")
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "writeLog failed", e)
         }
     }
 }

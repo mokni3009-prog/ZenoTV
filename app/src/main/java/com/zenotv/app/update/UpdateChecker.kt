@@ -1,6 +1,7 @@
 package com.zenotv.app.update
 
 import com.zenotv.app.DnsConfig
+import com.zenotv.app.Prefs
 import com.zenotv.app.VlcUserAgent
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -124,6 +125,10 @@ object UpdateChecker {
     fun maybeCheckAutomatically(context: Context) {
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                // The automatic check honours the setting (v1.0.4):
+                // updateCheckAuto defaults to ON, so behaviour is
+                // unchanged unless the user ever turns it off.
+                if (!Prefs.updateCheckAuto) return@launch
                 val prefs = context.applicationContext.getSharedPreferences(
                     UPDATE_PREFS, Context.MODE_PRIVATE
                 )
@@ -211,10 +216,19 @@ object UpdateChecker {
         }
     }
 
-    suspend fun download(context: Context, url: String, onProgress: (Int) -> Unit): File? =
+    /**
+     * Download the APK. [expectedSize] is the asset size from the
+     * release (UpdateInfo.size): a truncated download is rejected
+     * instead of being installed as if complete (v1.0.4).
+     */
+    suspend fun download(
+        context: Context, url: String, onProgress: (Int) -> Unit,
+        expectedSize: Long = -1L
+    ): File? =
         withContext(Dispatchers.IO) {
             downloadCancelled = false
             val file = File(context.cacheDir, "zeno-tv-update.apk")
+            var ok = false
             try {
                 val req = Request.Builder().url(url).build()
                 http.newCall(req).execute().use { resp ->
@@ -235,13 +249,20 @@ object UpdateChecker {
                             }
                         }
                     }
+                    // Size check: a short file is a broken download.
+                    if (expectedSize > 0 && file.length() != expectedSize) {
+                        return@withContext null
+                    }
+                    ok = true
                     file
                 }
             } catch (_: Exception) {
                 null
             } finally {
-                // Cancelled or failed: never leave a partial APK behind.
-                if (downloadCancelled) {
+                // Cancelled, failed or truncated: never leave a
+                // partial APK behind (v1.0.4: the old code deleted it
+                // only on cancel, not on a network failure).
+                if (!ok) {
                     try {
                         file.delete()
                     } catch (_: Exception) {

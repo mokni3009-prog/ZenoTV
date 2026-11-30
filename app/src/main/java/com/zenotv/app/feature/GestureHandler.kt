@@ -122,7 +122,14 @@ class GestureHandler(
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (dragMode == 3) callbacks.onSeekCommit(seekPreview)
+                    // Only commit a seek when the content HAS a
+                    // duration (v1.0.4): on a live stream duration is
+                    // 0, seekPreview stayed 0, and ACTION_UP committed
+                    // a seek to 0 — jumping to the start of the live
+                    // buffer for no reason.
+                    if (dragMode == 3 && callbacks.durationMs() > 0) {
+                        callbacks.onSeekCommit(seekPreview)
+                    }
                     dragMode = 0
                 }
             }

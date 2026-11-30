@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.util.Log
 import com.zenotv.app.DnsConfig
 import com.zenotv.app.VlcUserAgent
 import kotlinx.coroutines.CoroutineScope
@@ -81,11 +82,18 @@ class StabilityManager(private val context: Context) {
         const val MAX_SILENT_RETRIES = 3
         /** Backoff between silent retries (ms), doubled each time. */
         const val RETRY_BACKOFF_BASE_MS = 1_000L
+
+        private const val TAG = "StabilityManager"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val _networkClass = MutableStateFlow(NetworkClass.FAST)
     val networkClass: StateFlow<NetworkClass> = _networkClass
+
+    // The one watchdog coroutine (v1.0.4): startWatchdog used to
+    // launch a new coroutine on every play() with no stored Job and
+    // no cancel — they accumulated forever, even after stop/release.
+    private var watchdogJob: Job? = null
 
     /** The engine that won for this channel during this session (§16). */
     var stickyEngine: EngineId? = null
@@ -145,6 +153,10 @@ class StabilityManager(private val context: Context) {
                     // Warm-up is best-effort by design.
                 }
             }
+            // A finished job leaves the list (v1.0.4: completed jobs
+            // used to stay in preloadJobs forever, growing the list
+            // and being re-cancelled pointlessly on every stop()).
+            job.invokeOnCompletion { preloadJobs.remove(job) }
             preloadJobs += job
         }
     }
@@ -154,7 +166,15 @@ class StabilityManager(private val context: Context) {
         preloadJobs.clear()
     }
 
+    /**
+     * Begin listening for connectivity changes. Idempotent — a
+     * second call is a no-op (v1.0.4: without the guard, a start()
+     * on every play() would have registered the callback many times
+     * over, and an uncaught register failure would have crashed the
+     * player).
+     */
     fun start() {
+        if (networkCallback != null) return
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -169,8 +189,13 @@ class StabilityManager(private val context: Context) {
             ) = updateClass(cm)
         }
         networkCallback = cb
-        cm.registerNetworkCallback(request, cb)
-        updateClass(cm)
+        try {
+            cm.registerNetworkCallback(request, cb)
+            updateClass(cm)
+        } catch (e: Exception) {
+            Log.w(TAG, "NetworkCallback registration failed", e)
+            networkCallback = null
+        }
     }
 
     fun stop() {
@@ -220,14 +245,17 @@ class StabilityManager(private val context: Context) {
     /**
      * Watchdog (plan §13): watches the playback-progress heartbeat.
      * Calls [onFreeze] when the position has not moved for
-     * WATCHDOG_FREEZE_MS while the state is Playing.
+     * WATCHDOG_FREEZE_MS while the state is Playing. Only ONE
+     * watchdog runs at a time — a previous one is cancelled first
+     * (v1.0.4: every play() used to launch another one, forever).
      */
     fun startWatchdog(
         isPlaying: () -> Boolean,
         positionMs: () -> Long,
         onFreeze: () -> Unit
     ) {
-        scope.launch {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch {
             var lastPos = -1L
             var lastMoveAt = System.currentTimeMillis()
             while (isActive) {
@@ -247,5 +275,11 @@ class StabilityManager(private val context: Context) {
                 }
             }
         }
+    }
+
+    /** Stop the watchdog (called from the controller's stop()). */
+    fun cancelWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = null
     }
 }

@@ -51,6 +51,7 @@
     <string name="ui_error_invalid_url">Veuillez coller une adresse valide (http:// ou https://).</string>
     <string name="ui_error_choose_file">Veuillez d\'abord choisir un fichier .m3u.</string>
     <string name="ui_error_import">Échec du chargement : %1$s</string>
+    <string name="ui_error_empty_list">Liste vide : aucune chaîne, aucun film, aucune série trouvée</string>
     <string name="ui_import_done">Liste ajoutée : %1$d chaînes · %2$d films · %3$d séries</string>
 
     <!-- Live TV -->

@@ -111,18 +111,20 @@ class PlaybackService : Service() {
         createChannel()
         startForeground(NOTIF_ID, buildNotification())
         // Keep the notification and the MediaSession state in step
-        // with the player: play/pause (or engine/title) changes
-        // re-post the notification (fresh icon) and update the
-        // session state for Android Auto / the remote. Also drives
-        // the previous-session marker (a crash inside the video
-        // engine never reaches the exception handler). Position
-        // ticks do NOT re-post anything — only state changes do.
-        var lastPostedKey: Triple<Boolean, com.zenotv.app.player.EngineId, Boolean>? = null
+        // with the player: play/pause (or title) changes re-post the
+        // notification (fresh icon) and update the session state for
+        // Android Auto / the remote. Also drives the
+        // previous-session marker (a crash inside the video engine
+        // never reaches the exception handler). Position ticks do NOT
+        // re-post anything — only state changes do. The ENGINE is
+        // deliberately NOT part of the key (v1.0.4, plan §10): an
+        // engine switch must not rebuild the notification.
+        var lastPostedKey: Pair<Boolean, Boolean>? = null
         stateJob = scope.launch {
             controller?.uiState?.collect { state ->
-                val key = Triple(
+                val key = Pair(
                     state.engineState is EngineState.Playing,
-                    state.engine, state.isLive
+                    state.isLive
                 )
                 if (key == lastPostedKey) return@collect
                 lastPostedKey = key
@@ -213,7 +215,10 @@ class PlaybackService : Service() {
         }
         idleHandler.removeCallbacks(idleCheck)
         stateJob?.cancel()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        // stopForeground(int) exists only from API 24 (v1.0.4):
+        // on API 23 the boolean form is the only one.
+        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE)
+        else stopForeground(true)
         stopSelf()
     }
 

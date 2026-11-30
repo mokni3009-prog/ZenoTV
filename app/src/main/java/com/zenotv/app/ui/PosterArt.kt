@@ -26,26 +26,17 @@ import kotlin.math.min
  */
 object PosterArt {
 
-    // --- Prototype metadata (index.html PACKAGES / MOVIES / SERIES) ---
+    // --- Prototype hues (index.html PACKAGES) — colour only, never a
+    // fact. Package hues colour the art; nothing here claims a
+    // quality, rating, genre or year for real content (v1.0.4: the
+    // demo metadata maps were deleted — the real app must never show
+    // invented facts for a real title that happens to share a demo
+    // name).
     private val packageHue = mapOf(
         "BEIN SPORTS SD" to 262, "BEIN SPORTS HD" to 270, "BEIN SPORTS 4K" to 278,
         "ALWAN SPORTS" to 205, "STARS PLAY" to 32, "STARS PLAY 4K" to 40,
         "STARS PLAY HD" to 48, "AL KASS HD" to 150, "AL KASS 4K" to 158,
         "OSN MOVIES" to 300, "MBC GROUP" to 190, "FRANCE TV" to 222
-    )
-    private val packageQuality = mapOf(
-        "BEIN SPORTS SD" to "SD", "BEIN SPORTS HD" to "FHD", "BEIN SPORTS 4K" to "4K",
-        "ALWAN SPORTS" to "FHD", "STARS PLAY" to "FHD", "STARS PLAY 4K" to "4K",
-        "STARS PLAY HD" to "FHD", "AL KASS HD" to "FHD", "AL KASS 4K" to "4K",
-        "OSN MOVIES" to "FHD", "MBC GROUP" to "FHD", "FRANCE TV" to "FHD"
-    )
-    private val packageBase = mapOf(
-        "BEIN SPORTS SD" to "BEIN SPORTS", "BEIN SPORTS HD" to "BEIN SPORTS",
-        "BEIN SPORTS 4K" to "BEIN SPORTS", "ALWAN SPORTS" to "ALWAN SPORTS",
-        "STARS PLAY" to "STARS PLAY", "STARS PLAY 4K" to "STARS PLAY",
-        "STARS PLAY HD" to "STARS PLAY", "AL KASS HD" to "AL KASS",
-        "AL KASS 4K" to "AL KASS", "OSN MOVIES" to "OSN MOVIES",
-        "MBC GROUP" to "MBC", "FRANCE TV" to "FRANCE"
     )
     private val packageIni = mapOf(
         "BEIN SPORTS SD" to "B", "BEIN SPORTS HD" to "B", "BEIN SPORTS 4K" to "B",
@@ -59,33 +50,11 @@ object PosterArt {
         val rating: Float, val genre: String, val year: Int, val durMin: Int
     )
 
-    private val movieMeta = mapOf(
-        "Le Dernier Phare" to VodMeta(210, "LP", "4K", 8.6f, "Aventure", 2024, 112),
-        "Nuit sur la Médina" to VodMeta(28, "NM", "FHD", 8.2f, "Drame", 2023, 98),
-        "Vitesse Zéro" to VodMeta(350, "VZ", "4K", 8.9f, "Action", 2024, 125),
-        "Le Jardin Secret" to VodMeta(130, "JS", "FHD", 7.8f, "Fantastique", 2022, 107),
-        "Horizon Perdu" to VodMeta(200, "HP", "4K", 8.9f, "Science-Fiction", 2025, 136),
-        "Opération Phénix" to VodMeta(15, "OP", "FHD", 7.9f, "Action", 2023, 118),
-        "Les Sables du Temps" to VodMeta(40, "ST", "4K", 8.4f, "Aventure", 2024, 155),
-        "Code Impérial" to VodMeta(265, "CI", "4K", 8.1f, "Espionnage", 2024, 129)
-    )
-    private val seriesMeta = mapOf(
-        "Les Rives du Sud" to VodMeta(190, "RS", "4K", 8.6f, "Drame", 2024, 0),
-        "Enquête Capitale" to VodMeta(255, "EC", "FHD", 8.5f, "Policier", 2023, 0),
-        "Familles d'Ici" to VodMeta(45, "FI", "FHD", 8.1f, "Comédie", 2024, 0),
-        "Orbitale" to VodMeta(285, "OR", "4K", 8.8f, "Science-Fiction", 2025, 0),
-        "Dynastie du Sud" to VodMeta(35, "DS", "4K", 9.0f, "Drame historique", 2024, 0),
-        "Les Oubliés" to VodMeta(230, "LO", "4K", 8.8f, "Mystère", 2023, 0),
-        "La Citadelle" to VodMeta(160, "LC", "4K", 8.3f, "Fantastique", 2025, 0),
-        "Sahara Secret" to VodMeta(50, "SS", "FHD", 8.1f, "Documentaire", 2024, 0)
-    )
 
     /** Hue for a channel (by its package) or a VOD title. */
     fun hueFor(title: String, packageName: String? = null): Int {
         packageName?.let { packageHue[it]?.let { return it } }
         packageHue[title]?.let { return it }
-        movieMeta[title]?.hue?.let { return it }
-        seriesMeta[title]?.hue?.let { return it }
         // Channel "BASE N" — hue = package hue + (N-1)*6, like the prototype.
         val last = title.trim().split(" ").lastOrNull()
         val n = last?.toIntOrNull()
@@ -96,8 +65,6 @@ object PosterArt {
     }
 
     fun initialsFor(title: String, packageName: String? = null): String {
-        movieMeta[title]?.ini?.let { return it }
-        seriesMeta[title]?.ini?.let { return it }
         val last = title.trim().split(" ").lastOrNull()
         val n = last?.toIntOrNull()
         if (n != null && packageName != null) {
@@ -111,15 +78,22 @@ object PosterArt {
         }
     }
 
-    fun qualityFor(title: String, packageName: String? = null): String {
-        packageName?.let { packageQuality[it]?.let { return it } }
-        packageQuality[title]?.let { return it }
-        movieMeta[title]?.quality?.let { return it }
-        seriesMeta[title]?.quality?.let { return it }
-        return "FHD"
-    }
+    /**
+     * Quality of a title — always null: a playlist carries no quality
+     * fact, and guessing one from the name ("FHD" by default, or a
+     * package-name map) invented facts for real content (v1.0.4).
+     * Callers hide the quality badge when this is null; the player
+     * always gives the highest quality the stream offers.
+     */
+    fun qualityFor(title: String, packageName: String? = null): String? = null
 
-    fun metaFor(title: String): VodMeta? = movieMeta[title] ?: seriesMeta[title]
+    /**
+     * Demo metadata lookup — always null in the real app (the demo
+     * maps were deleted in v1.0.4). Real ratings/genres come from
+     * the rich Room entities (MovieEntity/SeriesEntity), never from
+     * a baked-in table keyed by title.
+     */
+    fun metaFor(title: String): VodMeta? = null
 
     // --- Bitmap art -------------------------------------------------------
 

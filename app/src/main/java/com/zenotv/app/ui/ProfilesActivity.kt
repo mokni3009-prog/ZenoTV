@@ -167,12 +167,15 @@ class ProfilesActivity : FullScreenActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_R) {
-            val target = sources.firstOrNull { it.id == selectedSourceId }
-                ?: sources.firstOrNull()
-            if (target != null) {
-                confirmDelete(target)
-                return true
-            }
+            // R deletes ONLY the profile the user actually selected
+            // (long-press menu). With no selection it does nothing —
+            // it must never fall back to the first profile (v1.0.4:
+            // an accidental R press used to delete the first list).
+            val target = selectedSourceId?.let { id ->
+                sources.firstOrNull { it.id == id }
+            } ?: return super.dispatchKeyEvent(event)
+            confirmDelete(target)
+            return true
         }
         return super.dispatchKeyEvent(event)
     }

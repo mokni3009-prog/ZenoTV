@@ -38,22 +38,8 @@ object SideRail {
         )
         for ((id, section, target) in items) {
             val item = activity.findViewById<View>(id) ?: continue
-            val label = (item as? ViewGroup)?.getChildAt(1) as? TextView
-            val icon = (item as? ViewGroup)?.getChildAt(0) as? ImageView
             val isActive = section == active
-            if (isActive) {
-                UiTheme.applyActiveBackground(item, activity)
-                label?.paint?.shader = null
-                label?.setTextColor(UiTheme.darkTextInt)
-                icon?.setColorFilter(UiTheme.darkTextInt)
-            } else {
-                item.background = null
-                // Prototype .rail a span: gradient text (gold -> cyan).
-                label?.paint?.shader = null
-                label?.setTextColor(UiTheme.textInt)
-                label?.let { PosterArt.applyGradientText(it) }
-                icon?.setColorFilter(UiTheme.goldInt)
-            }
+            paintItem(item, isActive, activity)
             item.setOnFocusChangeListener { v, hasFocus ->
                 v.animate().scaleX(if (hasFocus) 1.15f else 1f)
                     .scaleY(if (hasFocus) 1.15f else 1f).setDuration(150).start()
@@ -65,7 +51,6 @@ object SideRail {
             }
             item.setOnClickListener {
                 if (section == active) return@setOnClickListener
-                UiPrefs.lastRailSection = section.name.lowercase()
                 val intent = Intent(activity, target)
                 if (section == RailSection.MOVIES) {
                     intent.putExtra(VodActivity.EXTRA_MODE, VodActivity.MODE_MOVIES)
@@ -96,6 +81,47 @@ object SideRail {
         // that stays expanded in a list screen is the v1.0.1 bug).
         UiMonitor.noteRailMode(activity, collapsed)
         UiMonitor.verifyRailNow(activity, collapsed)
+    }
+
+    /** Paint one rail item active / inactive (shared by bind + refreshActive). */
+    private fun paintItem(item: View, isActive: Boolean, activity: FullScreenActivity) {
+        val label = (item as? ViewGroup)?.getChildAt(1) as? TextView
+        val icon = (item as? ViewGroup)?.getChildAt(0) as? ImageView
+        if (isActive) {
+            UiTheme.applyActiveBackground(item, activity)
+            label?.paint?.shader = null
+            label?.setTextColor(UiTheme.darkTextInt)
+            icon?.setColorFilter(UiTheme.darkTextInt)
+        } else {
+            item.background = null
+            // Prototype .rail a span: gradient text (gold -> cyan).
+            label?.paint?.shader = null
+            label?.setTextColor(UiTheme.textInt)
+            label?.let { PosterArt.applyGradientText(it) }
+            icon?.setColorFilter(UiTheme.goldInt)
+        }
+    }
+
+    /**
+     * Repaint the active rail item WITHOUT re-binding listeners.
+     * Used by VodActivity.onNewIntent: Movies and Séries share one
+     * activity, and a rail tap with FLAG_ACTIVITY_REORDER_TO_FRONT
+     * brings the existing instance forward — the highlight must
+     * follow the new mode, or the user sees "Movies" highlighted
+     * while looking at series (v1.0.3 bug: Séries never opened).
+     */
+    fun refreshActive(activity: FullScreenActivity, active: RailSection) {
+        val ids = listOf(
+            R.id.railLive to RailSection.LIVE,
+            R.id.railMovies to RailSection.MOVIES,
+            R.id.railSeries to RailSection.SERIES,
+            R.id.railFavori to RailSection.FAVORITES,
+            R.id.railSetting to RailSection.SETTINGS,
+            R.id.railProfile to RailSection.PROFILES
+        )
+        for ((id, section) in ids) {
+            activity.findViewById<View>(id)?.let { paintItem(it, section == active, activity) }
+        }
     }
 
     private fun isDescendantOf(view: View, parent: View): Boolean {
