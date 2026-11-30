@@ -9,10 +9,14 @@ android {
     // no android-37 platform yet): core-ktx 1.19.x declares
     // minCompileSdk 37 in its AAR metadata (verified 2026-11-30 from
     // the 1.19.1 AAR), so core-ktx stays pinned to 1.18.0, the newest
-    // stable that builds against compileSdk 36. OkHttp and Cast are
-    // NOT pinned for that reason: OkHttp 5.5.1 is JAR-only (no AAR,
-    // no minCompileSdk — verified 2026-11-30) and Cast 22.0.0 pulls
-    // mediarouter 1.6.0 (stable, minCompileSdk 34).
+    // stable that builds against compileSdk 36. OkHttp is pinned for
+    // the same reason: okhttp-android 5.5.1 declares minCompileSdk 37
+    // (verified 2026-11-30 from the 5.5.1 AAR; the v1.0.7 CI run
+    // 46497457218 failed checkReleaseAarMetadata on exactly that),
+    // so OkHttp stays pinned to 5.4.0 (minCompileSdk 36, verified
+    // from the 5.4.0 AAR). Cast 22.0.0 pulls mediarouter 1.6.0
+    // (stable, minCompileSdk 34) and its own AAR declares no
+    // minCompileSdk.
     // targetSdk is 36 (latest runtime behavior, per plan §33)
     // and minSdk stays 23.
     compileSdk = 36
@@ -154,16 +158,21 @@ dependencies {
     ksp("androidx.room:room-compiler:2.8.5")
 
     // OkHttp — M3U/EPG/subtitle downloads, in-app updater, error reports.
-    // 5.5.1 (2026-10-22, latest stable): JAR-only on Maven Central —
-    // no AAR, so no minCompileSdk constraint (the v1.0.1 claim that
-    // 5.5.x declares minCompileSdk 37 was wrong). POM needs
-    // kotlin-stdlib 2.1.21 (same as 5.4.0) + Okio 3.18.1. 5.5.0 adds
-    // opt-in ECH (needs API 37 only when opted in — we don't) and an
-    // opt-in new DNS API; our DnsOverHttps usage is unchanged.
-    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    // Pinned at 5.4.0: okhttp-android 5.5.1 declares minCompileSdk 37
+    // in its AAR metadata (verified 2026-11-30 from the 5.5.1 AAR —
+    // the v1.0.7 CI run 46497457218 failed checkReleaseAarMetadata on
+    // exactly that), and there is no android-37 platform in the SDK
+    // repository yet. 5.4.0 is the newest stable OkHttp whose
+    // okhttp-android AAR declares minCompileSdk 36 (verified from the
+    // 5.4.0 AAR). The old claim that 5.5.1 is "JAR-only, no AAR, no
+    // minCompileSdk" was wrong — the okhttp artifact resolves to the
+    // okhttp-android AAR on Android. 5.5.0's opt-in ECH / new DNS API
+    // are unused; our DnsOverHttps usage is unchanged.
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
 
     // DNS-over-HTTPS (plan 12-ج): the selected DNS provider.
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.5.1")
+    // Pinned at 5.4.0 with okhttp (same minCompileSdk-37 reason).
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.4.0")
 
     // Media3 OkHttp data source (plan 12-ج + 12-ب): ExoPlayer's HTTP
     // through OkHttp, so it uses the selected DNS + the VLC User-Agent.
