@@ -49,6 +49,16 @@ object CrashScrubber {
 
     private const val REDACTED = "[redacted]"
 
+    /** T-123: one report field never exceeds 2048 chars — a deep
+     *  stack trace (or a hostile message) cannot bloat the payload
+     *  or the queue file. Applied AFTER scrubbing, so capping can
+     *  never re-introduce user data. */
+    const val MAX_FIELD_CHARS = 2048
+
+    fun cap(text: String): String =
+        if (text.length <= MAX_FIELD_CHARS) text
+        else text.take(MAX_FIELD_CHARS) + "…[truncated]"
+
     /** Our own hosts / test hosts — no user data, keep them readable. */
     private val ALLOWLIST_HOSTS = listOf(
         "com.zenotv.app",
@@ -202,12 +212,14 @@ object CrashScrubber {
         stackTrace: String?,
         extra: Map<String, String>
     ): Triple<String, String, Map<String, String>>? {
-        val cleanMessage = scrubAndVerify(message) ?: return null
-        val cleanStack = if (stackTrace == null) "" else scrubAndVerify(stackTrace) ?: return null
+        // T-123: scrub first, then cap — capping clean text can
+        // never re-introduce user data.
+        val cleanMessage = scrubAndVerify(message)?.let(::cap) ?: return null
+        val cleanStack = if (stackTrace == null) "" else scrubAndVerify(stackTrace)?.let(::cap) ?: return null
         val cleanExtra = mutableMapOf<String, String>()
         for ((key, value) in extra) {
-            val cleanKey = scrubAndVerify(key) ?: return null
-            val cleanValue = scrubAndVerify(value) ?: return null
+            val cleanKey = scrubAndVerify(key)?.let(::cap) ?: return null
+            val cleanValue = scrubAndVerify(value)?.let(::cap) ?: return null
             cleanExtra[cleanKey] = cleanValue
         }
         return Triple(cleanMessage, cleanStack, cleanExtra)

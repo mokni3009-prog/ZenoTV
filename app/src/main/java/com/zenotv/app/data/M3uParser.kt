@@ -68,7 +68,14 @@ object M3uParser {
          *  `#EXTVLCOPT` / `#KODIPROP:inputstream.adaptive.stream_headers`
          *  / `#EXTHTTP:{JSON}` / `#EXTINF` http-user-agent+referrer /
          *  VLC `|` URL syntax. Empty when the list declares none. */
-        val headers: Map<String, String> = emptyMap()
+        val headers: Map<String, String> = emptyMap(),
+        /** T-119: manifest-only headers (`manifest_headers`
+         *  KODIPROP) — applied to manifest requests only, never
+         *  to media segments. Stored separately from [headers]. */
+        val manifestHeaders: Map<String, String> = emptyMap(),
+        /** T-035: declared manifest type from KODIPROP
+         *  `manifest_type` ("hls" / "mpd") — null when undeclared. */
+        val manifestType: String? = null
     )
 
     data class Classification(
@@ -95,13 +102,46 @@ object M3uParser {
         val mediaPlaylist: Boolean = false
     )
 
-    private val SERIES_EPISODE = Regex("(?i)s\\d{1,2}e\\d{1,3}")
-    private val SERIES_EPISODE_FULL = Regex("(?i)\\bs(\\d{1,2})e(\\d{1,3})\\b")
+    private val SERIES_EPISODE = Regex("(?i)s\\d{1,4}e\\d{1,4}|\\b\\d{1,2}x\\d{1,4}\\b|season\\s*\\d+\\s*episode\\s*\\d+|saison\\s*\\d+\\s*(?:é|e)pisode\\s*\\d+|\\be\\d{1,4}\\b")
+    private val SERIES_EPISODE_FULL = Regex("(?i)\\bs(\\d{1,4})e(\\d{1,4})\\b")
+    private val SERIES_EPISODE_WORDS = Regex("(?i)(?:season|saison)\\s*(\\d{1,4})\\s*(?:episode|(?:é|e)pisode)\\s*(\\d{1,4})")
+    private val SERIES_EPISODE_NXN = Regex("(?i)\\b(\\d{1,2})x(\\d{1,4})\\b")
+    private val SERIES_EPISODE_EONLY = Regex("(?i)\\be(\\d{1,4})\\b")
+    /** T-114: a line longer than this is skipped and counted malformed. */
+    const val MAX_LINE_CHARS = 65_536
+    /** T-114: header values / titles / groups are capped at this length. */
+    const val MAX_TEXT_CHARS = 512
+    /** T-114: schemes a playlist URL may use (relative paths stay allowed). */
+    private val ALLOWED_SCHEMES = setOf("http", "https", "rtsp", "rtmp", "rtmps", "mms", "ftp", "file")
+
+    /** T-114: true when the URL's scheme (if any) is on the allowlist.
+     *  A `scheme:` URI with no `//` (javascript:, data:, ...) is
+     *  NOT a relative path — its prefix is its scheme and must be
+     *  allowed. A bare host:port (digits after the colon) is not a
+     *  scheme and stays allowed. */
+    fun isAllowedUrl(url: String): Boolean {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd >= 0) {
+            return url.substring(0, schemeEnd).lowercase() in ALLOWED_SCHEMES
+        }
+        val colon = url.indexOf(':')
+        if (colon > 0) {
+            val prefix = url.substring(0, colon)
+            val after = url.getOrNull(colon + 1)
+            if (prefix.all { it.isLetter() } && after != null && !after.isDigit()) {
+                return prefix.lowercase() in ALLOWED_SCHEMES
+            }
+        }
+        return true // relative path / bare file name
+    }
     private val VIDEO_EXT = Regex("(?i)\\.(mkv|mp4|avi|mov|webm|m4v|ts)$")
     /** VOD file extensions only — .ts is a live stream, not a film. */
     private val VOD_EXT = Regex("(?i)\\.(mkv|mp4|avi|mov|webm|m4v)$")
     private val SERIES_WORDS = listOf("série", "series", "مسلسل", "serie", "season")
-    private val FILM_WORDS = listOf("film", "movie", "cinéma", "cinema", "vod", "فيلم", "أفلام", "افلام")
+    private val FILM_WORDS = listOf("film", "movie", "vod", "فيلم", "أفلام", "افلام")
+    // "cinema" / "cinéma" are NOT here on purpose (T-115): a group
+    // named "Cinema" is ambiguous — it is a film only with a VOD
+    // file extension, handled inside [classify].
     private val URL_LIKE = Regex("(?i)^(https?|rtsp|rtmp|rtmps|mms|ftp|file)://.+")
     private val MEDIA_PLAYLIST_MARKERS = listOf(
         "#EXT-X-STREAM-INF", "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE"
@@ -269,6 +309,15 @@ object M3uParser {
                 val line = raw.trim().removePrefix("\uFEFF")
                 scanned++
                 if (scanned % 200 == 0) onProgress(scanned)
+                // T-114: a line longer than 64 KB is skipped and
+                // counted malformed — one pathological line must
+                // never stall the import (see the v1.0.5 stall in
+                // [parseAttrs]).
+                if (line.length > MAX_LINE_CHARS) {
+                    malformed++
+                    raw = nextRaw()
+                    continue
+                }
                 if (line.isEmpty()) {
                     raw = nextRaw()
                     continue
@@ -356,10 +405,26 @@ object M3uParser {
                             // EXTINF attributes < directive window
                             // (30 lines before + 5 after) < `|` URL.
                             val (cleanUrl, urlHeaders) = parseUrlHeaders(line)
+                            // T-114: a URL whose scheme is not on the
+                            // allowlist is not playable — the entry
+                            // is malformed, never stored.
+                            if (!isAllowedUrl(cleanUrl)) {
+                                malformed++
+                                pending = null
+                                raw = nextRaw()
+                                continue
+                            }
                             val directiveHeaders = LinkedHashMap<String, String>()
+                            // T-119: manifest-only headers are folded
+                            // into their own map, never into the
+                            // media headers; T-035: the declared
+                            // manifest type is captured alongside.
+                            val manifestHeaders = LinkedHashMap<String, String>()
+                            var manifestType: String? = null
                             for ((idx, dLine) in directiveWindow) {
                                 if (idx < scanned - 30) continue
-                                headersFromDirectiveLine(dLine, directiveHeaders)
+                                headersFromDirectiveLine(dLine, directiveHeaders, manifestHeaders)
+                                manifestTypeFromDirectiveLine(dLine)?.let { manifestType = it }
                             }
                             // 5-after lookahead (Prysm): some
                             // providers put their directives AFTER
@@ -373,7 +438,10 @@ object M3uParser {
                                 if (t.startsWith("#KODIPROP:") ||
                                     t.startsWith("#EXTVLCOPT") ||
                                     t.startsWith("#EXTHTTP:")
-                                ) headersFromDirectiveLine(t, directiveHeaders)
+                                ) {
+                                    headersFromDirectiveLine(t, directiveHeaders, manifestHeaders)
+                                    manifestTypeFromDirectiveLine(t)?.let { manifestType = it }
+                                }
                                 pushback.addLast(aLine)
                             }
                             val headers = mergeHeaderTiers(
@@ -383,7 +451,8 @@ object M3uParser {
                                 toEntry(
                                     title, cleanUrl, p.attrs["tvg-logo"],
                                     p.attrs["group-title"], p.attrs["tvg-id"],
-                                    headers
+                                    headers, manifestHeaders, manifestType,
+                                    p.attrs["tvg-type"]
                                 )
                             )
                             pending = null
@@ -391,6 +460,10 @@ object M3uParser {
                             // Bare URL: split `|` headers FIRST, so
                             // the extension checks see the clean URL.
                             val (cleanUrl, urlHeaders) = parseUrlHeaders(line)
+                            if (!isAllowedUrl(cleanUrl)) {
+                                raw = nextRaw()
+                                continue
+                            }
                             if (looksLikeMediaUrl(cleanUrl)) {
                                 val title = titleFromUrl(cleanUrl)
                                 yield(
@@ -441,17 +514,26 @@ object M3uParser {
 
     private fun toEntry(
         title: String, url: String, logo: String?, group: String?, tvgId: String?,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        manifestHeaders: Map<String, String> = emptyMap(),
+        manifestType: String? = null,
+        tvgType: String? = null
     ): M3uEntry {
         // A blank group is no group: the importer falls back to
         // "Sans groupe", never to the list name.
-        val cleanGroup = group?.ifBlank { null }
-        val kind = classify(title, url, cleanGroup)
+        // T-114: parsed text fields are capped at 512 chars (the
+        // URL itself is never capped — it is the channel's id,
+        // T-118, and providers issue long tokenised URLs).
+        val cleanGroup = group?.ifBlank { null }?.take(MAX_TEXT_CHARS)
+        val kind = classify(title, url, cleanGroup, tvgType)
         val ep = if (kind == ContentKind.SERIES) parseEpisodeInfo(title) else null
         return M3uEntry(
-            title = title, url = url, logo = logo, group = cleanGroup, tvgId = tvgId,
+            title = title.take(MAX_TEXT_CHARS), url = url,
+            logo = logo?.take(MAX_TEXT_CHARS), group = cleanGroup,
+            tvgId = tvgId?.take(MAX_TEXT_CHARS),
             kind = kind, seriesTitle = ep?.first, season = ep?.second,
-            episode = ep?.third, headers = headers
+            episode = ep?.third, headers = headers,
+            manifestHeaders = manifestHeaders, manifestType = manifestType
         )
     }
 
@@ -497,17 +579,42 @@ object M3uParser {
      * "Breaking Bad S01E01 - Pilot" -> ("Breaking Bad", 1, 1).
      * No SxxExx pattern -> (title, null, null).
      */
+    /**
+     * T-117 — episode info from the title. Patterns, in order:
+     * `S2019E05` (season up to 4 digits, episode up to 4 digits),
+     * `Season 1 Episode 5` / `Saison 1 Épisode 5`, `1x05`, a lone
+     * `E1050` (season 1 by default). No pattern → (title, null,
+     * null): the importer assigns season 1 + sequential episode
+     * numbers for that series.
+     */
     fun parseEpisodeInfo(title: String): Triple<String, Int?, Int?> {
-        val m = SERIES_EPISODE_FULL.find(title) ?: return Triple(title, null, null)
-        val base = title.substring(0, m.range.first)
+        val full = SERIES_EPISODE_FULL.find(title)
+        if (full != null) {
+            val base = baseTitle(title, full.range.first)
+            return Triple(base, full.groupValues[1].toIntOrNull(), full.groupValues[2].toIntOrNull())
+        }
+        val words = SERIES_EPISODE_WORDS.find(title)
+        if (words != null) {
+            val base = baseTitle(title, words.range.first)
+            return Triple(base, words.groupValues[1].toIntOrNull(), words.groupValues[2].toIntOrNull())
+        }
+        val nxn = SERIES_EPISODE_NXN.find(title)
+        if (nxn != null) {
+            val base = baseTitle(title, nxn.range.first)
+            return Triple(base, nxn.groupValues[1].toIntOrNull(), nxn.groupValues[2].toIntOrNull())
+        }
+        val eOnly = SERIES_EPISODE_EONLY.find(title)
+        if (eOnly != null) {
+            val base = baseTitle(title, eOnly.range.first)
+            return Triple(base, 1, eOnly.groupValues[1].toIntOrNull())
+        }
+        return Triple(title, null, null)
+    }
+
+    private fun baseTitle(title: String, markerStart: Int): String =
+        title.substring(0, markerStart)
             .trim().removeSuffix("-").removeSuffix(":").trim()
             .ifEmpty { title }
-        return Triple(
-            base,
-            m.groupValues[1].toIntOrNull(),
-            m.groupValues[2].toIntOrNull()
-        )
-    }
 
     private fun looksLikeMediaUrl(line: String): Boolean {
         if (URL_LIKE.containsMatchIn(line)) return true
@@ -547,7 +654,43 @@ object M3uParser {
         )
     }
 
-    private fun classify(title: String, url: String, group: String?): ContentKind {
+    /**
+     * T-115 — classification, Lumora 5-level priority (studied only):
+     *  1. `tvg-type` attribute (series / movie / live) — the
+     *     provider's own declaration wins.
+     *  2. URL structure: `/series/` → SERIES, `/movie|movies|vod/`
+     *     → FILM, `/live/` → CHANNEL — but T-116 (iptvnator,
+     *     conservative): a manifest/container URL (.ts / .m3u8 /
+     *     .m4s / .mpd) is NEVER VOD on the segment alone.
+     *  3. Group-title, series before movies: a series word in the
+     *     group, or an episode marker in the title, → SERIES;
+     *     a film word → FILM. "Cinema" is ambiguous on its own:
+     *     it is a film only with a VOD file extension (level 5).
+     *  4. Stream scheme: rtsp / rtmp / rtmps / mms → CHANNEL
+     *     (a live protocol is a live stream).
+     *  5. VOD file extension (.mkv/.mp4/.avi/.mov/.webm/.m4v)
+     *     → FILM. A `.ts` URL is a live stream, never a film.
+     *  Default: CHANNEL.
+     */
+    private fun classify(
+        title: String, url: String, group: String?, tvgType: String? = null
+    ): ContentKind {
+        // Level 1 — tvg-type.
+        when (tvgType?.lowercase()?.trim()) {
+            "series", "serie", "série", "tv-series" -> return ContentKind.SERIES
+            "movie", "movies", "film", "vod" -> return ContentKind.FILM
+            "live", "channel", "tv" -> return ContentKind.CHANNEL
+        }
+        // Level 2 — URL structure (T-116: never VOD on a manifest URL).
+        val path = url.lowercase().substringBefore('?')
+        val isManifestUrl = path.endsWith(".ts") || path.endsWith(".m3u8") ||
+            path.endsWith(".m4s") || path.endsWith(".mpd")
+        if ("/series/" in path) return ContentKind.SERIES
+        if (("/movie/" in path || "/movies/" in path || "/vod/" in path) && !isManifestUrl) {
+            return ContentKind.FILM
+        }
+        if ("/live/" in path) return ContentKind.CHANNEL
+        // Level 3 — group-title, series before movies.
         val g = group?.lowercase().orEmpty()
         if (SERIES_WORDS.any { g.contains(it) } || SERIES_EPISODE.containsMatchIn(title)) {
             return ContentKind.SERIES
@@ -555,11 +698,14 @@ object M3uParser {
         if (FILM_WORDS.any { g.contains(it) }) {
             return ContentKind.FILM
         }
-        // A VOD file extension on its own is a film — but NOT .ts:
-        // a live transport-stream URL is a channel, not a film.
-        if (VOD_EXT.containsMatchIn(url.substringBefore('?'))) {
-            return ContentKind.FILM
-        }
+        // "Cinema" alone is ambiguous: a film only with a VOD extension.
+        val cinemaGroup = g.contains("cinema") || g.contains("cinéma")
+        // Level 4 — stream scheme.
+        val scheme = url.substringBefore("://").lowercase()
+        if (scheme in listOf("rtsp", "rtmp", "rtmps", "mms")) return ContentKind.CHANNEL
+        // Level 5 — VOD file extension (also settles "Cinema").
+        if (VOD_EXT.containsMatchIn(path)) return ContentKind.FILM
+        if (cinemaGroup) return ContentKind.CHANNEL
         return ContentKind.CHANNEL
     }
 
@@ -609,6 +755,11 @@ object M3uParser {
         // Quoted values first, then bare ones (old precedence).
         scanAttrs(header, out, quotedOnly = true)
         scanAttrs(header, out, quotedOnly = false)
+        // T-114: header values ≤ 512 chars, no CR/LF — a provider
+        // must never smuggle a newline into a stored header.
+        for ((k, v) in out) {
+            out[k] = v.replace("\r", "").replace("\n", "").take(MAX_TEXT_CHARS)
+        }
         return out
     }
 
@@ -707,7 +858,18 @@ object M3uParser {
      * `:` inside a value (ClearKey-style pairs, `https://…`
      * URLs) survive. Non-directive lines add nothing.
      */
-    internal fun headersFromDirectiveLine(line: String, out: MutableMap<String, String>) {
+    /**
+     * T-119: `manifest_headers` (KODIPROP
+     * `inputstream.adaptive.manifest_headers`) is parsed into its
+     * own map — never mixed into the media headers. [out] receives
+     * the stream headers as before; [manifestOut] receives the
+     * manifest headers (null = ignore them, for callers that only
+     * need stream headers).
+     */
+    internal fun headersFromDirectiveLine(
+        line: String, out: MutableMap<String, String>,
+        manifestOut: MutableMap<String, String>? = null
+    ) {
         when {
             line.startsWith("#KODIPROP:") -> {
                 val rest = line.removePrefix("#KODIPROP:")
@@ -715,6 +877,22 @@ object M3uParser {
                 if (eq < 0) return
                 val key = rest.substring(0, eq).trim()
                 val value = rest.substring(eq + 1).trim()
+                // T-119: manifest headers go to their own map.
+                if (key == "inputstream.adaptive.manifest_headers") {
+                    val target = manifestOut ?: return
+                    for (pair in value.split('&')) {
+                        val peq = pair.indexOf('=')
+                        if (peq < 0) continue
+                        val hk = pair.substring(0, peq).trim()
+                        val hv = pair.substring(peq + 1).trim()
+                        if (hk.isNotEmpty() && hv.isNotEmpty()) {
+                            target[normalizeHeaderName(hk)] =
+                                hv.replace("\r", "").replace("\n", "")
+                                    .take(MAX_TEXT_CHARS)
+                        }
+                    }
+                    return
+                }
                 // Only stream_headers carries request headers.
                 if (key != "inputstream.adaptive.stream_headers") return
                 // Format: key1=value1&key2=value2 — split each
@@ -725,7 +903,8 @@ object M3uParser {
                     val hk = pair.substring(0, peq).trim()
                     val hv = pair.substring(peq + 1).trim()
                     if (hk.isNotEmpty() && hv.isNotEmpty()) {
-                        out[normalizeHeaderName(hk)] = hv
+                        out[normalizeHeaderName(hk)] =
+                            hv.replace("\r", "").replace("\n", "").take(MAX_TEXT_CHARS)
                     }
                 }
             }
@@ -748,6 +927,18 @@ object M3uParser {
                 }
             }
         }
+    }
+
+    /** T-035: the declared manifest type of a KODIPROP line
+     *  (`inputstream.adaptive.manifest_type`, "hls" / "mpd") —
+     *  null for any other line. */
+    internal fun manifestTypeFromDirectiveLine(line: String): String? {
+        if (!line.startsWith("#KODIPROP:")) return null
+        val rest = line.removePrefix("#KODIPROP:")
+        val eq = rest.indexOf('=')
+        if (eq < 0) return null
+        if (rest.substring(0, eq).trim() != "inputstream.adaptive.manifest_type") return null
+        return rest.substring(eq + 1).trim().take(MAX_TEXT_CHARS).ifEmpty { null }
     }
 
     /**
@@ -789,6 +980,10 @@ object M3uParser {
         }
         out.putAll(directiveHeaders)
         out.putAll(urlHeaders)
+        // T-114: cap every header value at 512 chars, no CR/LF.
+        for ((k, v) in out) {
+            out[k] = v.replace("\r", "").replace("\n", "").take(MAX_TEXT_CHARS)
+        }
         return out
     }
 

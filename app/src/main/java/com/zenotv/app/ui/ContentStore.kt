@@ -122,7 +122,9 @@ object ContentStore {
         year = null, synopsis = null, sourceId = c.profileId, seriesId = null,
         season = null, episode = null, resumePositionMs = 0L, watched = false,
         favorite = fav, updatedAt = c.updatedAt,
-        headers = M3uParser.decodeHeaders(c.headersJson)
+        headers = M3uParser.decodeHeaders(c.headersJson),
+        manifestHeaders = M3uParser.decodeHeaders(c.manifestHeadersJson),
+        manifestType = c.manifestType
     )
 
     private fun movieToLegacy(
@@ -135,7 +137,9 @@ object ContentStore {
         season = null, episode = null,
         resumePositionMs = m.resumePositionSec * 1000L, watched = m.markedSeen,
         favorite = fav, updatedAt = m.updatedAt,
-        headers = M3uParser.decodeHeaders(m.headersJson)
+        headers = M3uParser.decodeHeaders(m.headersJson),
+        manifestHeaders = M3uParser.decodeHeaders(m.manifestHeadersJson),
+        manifestType = m.manifestType
     )
 
     private fun seriesToLegacy(
@@ -161,7 +165,9 @@ object ContentStore {
         season = e.seasonNumber, episode = e.episodeNumber,
         resumePositionMs = e.resumePositionSec * 1000L, watched = e.markedSeen,
         favorite = false, updatedAt = e.updatedAt,
-        headers = M3uParser.decodeHeaders(e.headersJson)
+        headers = M3uParser.decodeHeaders(e.headersJson),
+        manifestHeaders = M3uParser.decodeHeaders(e.manifestHeadersJson),
+        manifestType = e.manifestType
     )
 
     // ------------------------------------------------------------------
@@ -791,6 +797,18 @@ object ContentStore {
      *  retained — but the PlaySource list itself is still
      *  materialized (PlayerActivity owns it; a lazy controller
      *  zap is a follow-up, out of this pass's files). */
+    /** T-103 — filter/catalog signature: the enabled profiles
+     *  (id + updatedAt stamp each). Any enable/disable, import,
+     *  rename or re-import changes it — so a cached catalog,
+     *  search result or zap list built under an older signature
+     *  must be rebuilt, never reused. */
+    suspend fun catalogSignature(context: Context): String {
+        val db = AppDatabase.get(context)
+        return db.profileDao().enabled()
+            .sortedBy { it.id }
+            .joinToString(";") { "${it.id}:${it.updatedAt}" }
+    }
+
     suspend fun channelPlaySources(context: Context): List<PlaySource> {
         val catalog = AppDatabase.get(context).catalogDao()
         val ids = enabledProfileIds(context)
@@ -835,6 +853,9 @@ object ContentStore {
             // Exo (default request properties + UA), VLC
             // (:http-custom-header) and mpv all read them.
             headers = item.headers,
+            // T-119 / T-035: manifest-only headers + declared type.
+            manifestHeaders = item.manifestHeaders,
+            manifestType = item.manifestType,
             isLive = isLive || item.kind == ContentKind.CHANNEL.name,
             seriesId = item.seriesId, season = item.season,
             episodeIndex = item.episode ?: -1,

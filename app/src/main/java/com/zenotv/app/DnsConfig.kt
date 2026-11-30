@@ -108,15 +108,70 @@ object DnsConfig {
         }
     }
 
+    /** T-125: DoH answer cache — DnsOverHttps exposes no per-record
+     *  TTL, so answers are cached with a fixed 5 min TTL (one DoH
+     *  round-trip per hostname per 5 min, not per request). The
+     *  value also remembers which provider answered (self-test).
+     *  Cap 256 entries, access-ordered. Failures are never cached. */
+    private val dohCache =
+        object : LinkedHashMap<String, Triple<List<InetAddress>, Provider, Long>>(
+            256, 0.75f, true
+        ) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, Triple<List<InetAddress>, Provider, Long>>
+            ): Boolean = size > 256
+        }
+    private const val DOH_CACHE_TTL_MS = 5L * 60 * 1000
+
+    /** T-125: LAN hostnames bypass DoH — the providers cannot
+     *  resolve them at all. `.local` / `.lan` / `.home` /
+     *  `.internal`, single-label names (mDNS / NetBIOS) and private
+     *  IP literals are answered by the system resolver instead; the
+     *  query never leaves the LAN. Pure, unit-tested. */
+    fun isLanHost(hostname: String): Boolean {
+        val h = hostname.lowercase().trimEnd('.')
+        if (h.isEmpty()) return false
+        if (h.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))) {
+            val parts = h.split('.').mapNotNull { it.toIntOrNull() }
+            if (parts.size == 4) {
+                if (parts[0] == 10) return true
+                if (parts[0] == 172 && parts[1] in 16..31) return true
+                if (parts[0] == 192 && parts[1] == 168) return true
+                if (parts[0] == 127) return true
+            }
+            return false
+        }
+        if (!h.contains('.')) return true
+        return h.endsWith(".local") || h.endsWith(".lan") ||
+            h.endsWith(".home") || h.endsWith(".internal")
+    }
+
     /**
      * The DNS every HTTP client in the app uses. Reads the selected
      * provider from Prefs on EVERY lookup, so a switch in Settings
      * applies to the next request without a restart (plan 12-ج
      * acceptance). Tries the selected provider first, then the other
-     * approved provider. NEVER the system/network DNS.
+     * approved provider. NEVER the system/network DNS — except for
+     * LAN hostnames (T-125), which DoH cannot resolve at all.
      */
     val currentDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
+            // T-125: LAN bypass (see isLanHost).
+            if (isLanHost(hostname)) {
+                return InetAddress.getAllByName(hostname).toList()
+            }
+            // T-125: TTL cache hit (also restores the answering
+            // provider for the self-test).
+            synchronized(dohCache) {
+                val hit = dohCache[hostname]
+                if (hit != null) {
+                    if (System.currentTimeMillis() < hit.third) {
+                        lastAnsweringProvider = hit.second
+                        return hit.first
+                    }
+                    dohCache.remove(hostname)
+                }
+            }
             val selected = selectedProvider()
             val ordered = listOf(selected) + Provider.values().filter { it != selected }
             for (provider in ordered) {
@@ -124,6 +179,12 @@ object DnsConfig {
                     val addresses = dohByProvider.getValue(provider).lookup(hostname)
                     if (addresses.isNotEmpty()) {
                         lastAnsweringProvider = provider
+                        synchronized(dohCache) {
+                            dohCache[hostname] = Triple(
+                                addresses, provider,
+                                System.currentTimeMillis() + DOH_CACHE_TTL_MS
+                            )
+                        }
                         return addresses
                     }
                 } catch (e: Exception) {

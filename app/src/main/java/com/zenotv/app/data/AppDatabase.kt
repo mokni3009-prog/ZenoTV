@@ -79,7 +79,17 @@ data class ProfileEntity(
     val channelsCount: Int = 0,
     val filmsCount: Int = 0,
     val seriesCount: Int = 0,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** T-012 generational switch: the import generation that last
+     *  wrote this profile (0 = never imported / pre-v1.0.7). */
+    val syncGen: Long = 0,
+    /** T-033 conditional fetch: ETag / Last-Modified of the last
+     *  import (null = never sent / server sent none). */
+    val etag: String? = null,
+    val lastModified: String? = null,
+    /** T-098 catalogue fingerprint (row counts + xor + sum over
+     *  keys) — detects a duplicate source imported twice. */
+    val catalogFingerprint: String? = null
 )
 
 @Entity(
@@ -109,7 +119,9 @@ data class PackageEntity(
     /** User order (per package for channels, per profile+kind for packages). */
     val sortOrder: Int = 0,
     /** Source order — "Réinitialiser les listes" restores this. */
-    val originSortOrder: Int = 0
+    val originSortOrder: Int = 0,
+    /** T-012: the import generation that last wrote this row. */
+    val syncGen: Long = 0
 )
 
 @Entity(
@@ -145,7 +157,16 @@ data class ChannelEntity(
     /** Per-channel request headers (T3) as one flat JSON object
      *  string (`{"User-Agent":"…"}`) — null when the playlist
      *  declares none. See [M3uParser.encodeHeaders]. */
-    val headersJson: String? = null
+    val headersJson: String? = null,
+    /** T-119: manifest-only headers (`manifest_headers` directive)
+     *  as one flat JSON object — applied to manifest requests only,
+     *  never to media segments. */
+    val manifestHeadersJson: String? = null,
+    /** T-035: declared manifest type from KODIPROP `manifest_type`
+     *  ("hls" / "mpd") — null when the playlist declares none. */
+    val manifestType: String? = null,
+    /** T-012: the import generation that last wrote this row. */
+    val syncGen: Long = 0
 )
 
 @Entity(
@@ -186,7 +207,13 @@ data class MovieEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     /** Per-item request headers (T3) as one flat JSON object
      *  string — null when the playlist declares none. */
-    val headersJson: String? = null
+    val headersJson: String? = null,
+    /** T-119: manifest-only headers (`manifest_headers`). */
+    val manifestHeadersJson: String? = null,
+    /** T-035: declared manifest type from KODIPROP `manifest_type`. */
+    val manifestType: String? = null,
+    /** T-012: the import generation that last wrote this row. */
+    val syncGen: Long = 0
 )
 
 @Entity(
@@ -225,7 +252,9 @@ data class SeriesEntity(
     val sortOrder: Int = 0,
     val originSortOrder: Int = 0,
     val originPackageId: String,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** T-012: the import generation that last wrote this row. */
+    val syncGen: Long = 0
 )
 
 @Entity(
@@ -255,8 +284,41 @@ data class EpisodeEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     /** Per-episode request headers (T3) as one flat JSON object
      *  string — null when the playlist declares none. */
-    val headersJson: String? = null
+    val headersJson: String? = null,
+    /** T-119: manifest-only headers (`manifest_headers`). */
+    val manifestHeadersJson: String? = null,
+    /** T-035: declared manifest type from KODIPROP `manifest_type`. */
+    val manifestType: String? = null,
+    /** T-012: the import generation that last wrote this row. */
+    val syncGen: Long = 0
 )
+
+/** T-034 — per-channel / per-host engine lessons (OwnTV pattern).
+ *  The key is a stable channel/source id — never the URL — or
+ *  `host:<host>` for a host-level format lesson (T-035). One row
+ *  per key; the lesson is rewritten on every win / dead rung.
+ *  [deadRungs] is a comma-joined list of rung names (`EXO_TS`, …). */
+@Entity(tableName = "engine_lessons")
+data class EngineLessonEntity(
+    @PrimaryKey val key: String,
+    val winningEngine: String? = null,
+    val winningFormat: String? = null,
+    val deadRungs: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** T-134 — search history (recent searches, re-run + clear).
+ *  One row per query string, newest first. */
+@Entity(tableName = "search_history")
+data class SearchHistoryEntity(
+    @PrimaryKey val query: String,
+    val lastUsedAt: Long = System.currentTimeMillis()
+)
+
+/** T-012 — id + generation projection for the generational sweep:
+ *  a row is stale exactly when its syncGen is older than the
+ *  generation of the import that just ran. */
+data class IdGen(val id: String, val syncGen: Long)
 
 @Entity(tableName = "favorites", primaryKeys = ["itemType", "itemId"])
 data class FavoriteEntity(
@@ -301,7 +363,11 @@ data class LibraryItemEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     /** Per-item request headers (T3) — decoded from the stored
      *  headersJson by the toLegacy projections. */
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    /** T-119: manifest-only headers, decoded from manifestHeadersJson. */
+    val manifestHeaders: Map<String, String> = emptyMap(),
+    /** T-035: declared manifest type ("hls" / "mpd"). */
+    val manifestType: String? = null
 )
 
 /** Old source row (Zeno Player base). A projection of [ProfileEntity]. */
@@ -371,8 +437,29 @@ interface ProfileDao {
     @Query("UPDATE profiles SET name = :name, updatedAt = :now WHERE id = :id")
     suspend fun rename(id: String, name: String, now: Long = System.currentTimeMillis())
 
+    /** T-094 — disable parks the profile's rows IN PLACE: nothing
+     *  is deleted, and every user-visible read filters by
+     *  `profiles.enabled = 1` ([mergedPackages] + the search
+     *  queries), so a disabled profile's content can never leak
+     *  into a list or a search. Re-enable restores it without any
+     *  re-download. (The session-indicator cleanup on disable
+     *  lives in ProfilesActivity.toggleSource, T-095 — the toggle
+     *  goes through LegacyLibraryDao.upsertSource, not here.) */
     @Query("UPDATE profiles SET enabled = :enabled, updatedAt = :now WHERE id = :id")
     suspend fun setEnabled(id: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    /** T-012: stamp the profile with the generation of the import
+     *  that just completed (called inside the import transaction). */
+    @Query("UPDATE profiles SET syncGen = :gen, updatedAt = :now WHERE id = :id")
+    suspend fun setSyncGen(id: String, gen: Long, now: Long = System.currentTimeMillis())
+
+    /** T-033: remember the conditional-fetch validators of the last import. */
+    @Query("UPDATE profiles SET etag = :etag, lastModified = :lastModified WHERE id = :id")
+    suspend fun setEtag(id: String, etag: String?, lastModified: String?)
+
+    /** T-098: store the catalogue fingerprint of the last import. */
+    @Query("UPDATE profiles SET catalogFingerprint = :fingerprint WHERE id = :id")
+    suspend fun setCatalogFingerprint(id: String, fingerprint: String)
 
     @Query(
         "UPDATE profiles SET packagesCount = :packages, channelsCount = :channels, " +
@@ -495,6 +582,10 @@ interface CatalogDao {
     @Query("DELETE FROM packages WHERE id IN (:ids)")
     suspend fun deletePackagesByIds(ids: List<String>)
 
+    /** T-012 generational sweep for packages, see [channelIdGenByProfileAfter]. */
+    @Query("SELECT id, syncGen FROM packages WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun packageIdGenByProfileAfter(profileId: String, limit: Int, afterId: String): List<IdGen>
+
     // -- channels --
     // WARNING (T12 — Worker E): REPLACE is safe ONLY because this
     // table has no FK children today. NEVER add a ForeignKey
@@ -534,7 +625,15 @@ interface CatalogDao {
     )
     suspend fun visibleChannelsByPackage(packageId: String): List<ChannelEntity>
 
-    @Query("SELECT * FROM channels WHERE name LIKE '%' || :q || '%' ORDER BY name ASC")
+    /** T-094: search reads only ENABLED profiles (JOIN on
+     *  profiles) — a disabled profile's rows stay parked in place
+     *  (never deleted) but can never leak into search results.
+     *  Same filter as mergedPackages; re-enable restores them
+     *  without re-download. */
+    @Query(
+        "SELECT c.* FROM channels c JOIN profiles pr ON pr.id = c.profileId " +
+            "WHERE pr.enabled = 1 AND c.name LIKE '%' || :q || '%' ORDER BY c.name ASC"
+    )
     suspend fun searchChannels(q: String): List<ChannelEntity>
 
     // -- paged reads (v1.0.5): the UI must never load a whole
@@ -546,7 +645,11 @@ interface CatalogDao {
     @Query("SELECT COUNT(*) FROM channels WHERE packageId = :packageId")
     suspend fun countChannelsByPackage(packageId: String): Int
 
-    @Query("SELECT * FROM channels WHERE name LIKE '%' || :q || '%' ORDER BY name ASC LIMIT :limit OFFSET :offset")
+    @Query(
+        "SELECT c.* FROM channels c JOIN profiles pr ON pr.id = c.profileId " +
+            "WHERE pr.enabled = 1 AND c.name LIKE '%' || :q || '%' " +
+            "ORDER BY c.name ASC LIMIT :limit OFFSET :offset"
+    )
     suspend fun searchChannelsPaged(q: String, limit: Int, offset: Int): List<ChannelEntity>
 
     @Query("SELECT * FROM channels WHERE profileId IN (:profileIds) ORDER BY sortOrder ASC LIMIT :limit OFFSET :offset")
@@ -572,6 +675,14 @@ interface CatalogDao {
     // id seen keeps the sweep linear.
     @Query("SELECT id FROM channels WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
     suspend fun channelIdsByProfileAfter(profileId: String, limit: Int, afterId: String): List<String>
+
+    // T-012 generational sweep: same keyset pages, but carrying the
+    // generation each row was written with — a row is stale exactly
+    // when syncGen < the generation of the import that just ran.
+    // (Equivalent by construction to the kept-set sweep: every row
+    // written by this import is stamped with the new generation.)
+    @Query("SELECT id, syncGen FROM channels WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun channelIdGenByProfileAfter(profileId: String, limit: Int, afterId: String): List<IdGen>
 
     /** Highest stored channel sortOrder in a package (-1 when empty). */
     @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM channels WHERE packageId = :packageId")
@@ -637,9 +748,11 @@ interface CatalogDao {
     )
     suspend fun moviesByPackage(packageId: String): List<MovieEntity>
 
+    /** T-094: same enabled-only filter as searchChannels. */
     @Query(
-        "SELECT * FROM movies WHERE title LIKE '%' || :q || '%' " +
-            "OR synopsis LIKE '%' || :q || '%' ORDER BY title ASC"
+        "SELECT m.* FROM movies m JOIN profiles pr ON pr.id = m.profileId " +
+            "WHERE pr.enabled = 1 AND (m.title LIKE '%' || :q || '%' " +
+            "OR m.synopsis LIKE '%' || :q || '%') ORDER BY m.title ASC"
     )
     suspend fun searchMovies(q: String): List<MovieEntity>
 
@@ -664,6 +777,10 @@ interface CatalogDao {
     // Keyset pages for the stale sweep (v1.0.6), see [channelIdsByProfileAfter].
     @Query("SELECT id FROM movies WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
     suspend fun movieIdsByProfileAfter(profileId: String, limit: Int, afterId: String): List<String>
+
+    /** T-012 generational sweep, see [channelIdGenByProfileAfter]. */
+    @Query("SELECT id, syncGen FROM movies WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun movieIdGenByProfileAfter(profileId: String, limit: Int, afterId: String): List<IdGen>
 
     /** Highest stored movie sortOrder in a package (-1 when empty). */
     @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM movies WHERE packageId = :packageId")
@@ -747,9 +864,11 @@ interface CatalogDao {
     )
     suspend fun seriesByPackage(packageId: String): List<SeriesEntity>
 
+    /** T-094: same enabled-only filter as searchChannels. */
     @Query(
-        "SELECT * FROM series WHERE title LIKE '%' || :q || '%' " +
-            "OR synopsis LIKE '%' || :q || '%' ORDER BY title ASC"
+        "SELECT s.* FROM series s JOIN profiles pr ON pr.id = s.profileId " +
+            "WHERE pr.enabled = 1 AND (s.title LIKE '%' || :q || '%' " +
+            "OR s.synopsis LIKE '%' || :q || '%') ORDER BY s.title ASC"
     )
     suspend fun searchSeries(q: String): List<SeriesEntity>
 
@@ -775,6 +894,10 @@ interface CatalogDao {
     // Keyset pages for the stale sweep (v1.0.6), see [channelIdsByProfileAfter].
     @Query("SELECT id FROM series WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
     suspend fun seriesIdsByProfileAfter(profileId: String, limit: Int, afterId: String): List<String>
+
+    /** T-012 generational sweep, see [channelIdGenByProfileAfter]. */
+    @Query("SELECT id, syncGen FROM series WHERE profileId = :profileId AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun seriesIdGenByProfileAfter(profileId: String, limit: Int, afterId: String): List<IdGen>
 
     /** Highest stored series sortOrder in a package (-1 when empty). */
     @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM series WHERE packageId = :packageId")
@@ -850,8 +973,11 @@ interface CatalogDao {
     )
     suspend fun episodesBySeriesIds(seriesIds: List<String>): List<EpisodeEntity>
 
+    /** T-094: episodes reach their profile through their series. */
     @Query(
-        "SELECT * FROM episodes WHERE title LIKE '%' || :q || '%' ORDER BY title ASC"
+        "SELECT e.* FROM episodes e JOIN series s ON s.id = e.seriesId " +
+            "JOIN profiles pr ON pr.id = s.profileId " +
+            "WHERE pr.enabled = 1 AND e.title LIKE '%' || :q || '%' ORDER BY e.title ASC"
     )
     suspend fun searchEpisodes(q: String): List<EpisodeEntity>
 
@@ -877,6 +1003,13 @@ interface CatalogDao {
             "WHERE s.profileId = :profileId AND e.id > :afterId ORDER BY e.id ASC LIMIT :limit"
     )
     suspend fun episodeIdsByProfileAfter(profileId: String, limit: Int, afterId: String): List<String>
+
+    /** T-012 generational sweep, see [channelIdGenByProfileAfter]. */
+    @Query(
+        "SELECT e.id, e.syncGen FROM episodes e JOIN series s ON s.id = e.seriesId " +
+            "WHERE s.profileId = :profileId AND e.id > :afterId ORDER BY e.id ASC LIMIT :limit"
+    )
+    suspend fun episodeIdGenByProfileAfter(profileId: String, limit: Int, afterId: String): List<IdGen>
 
     @Query("DELETE FROM episodes WHERE seriesId IN (SELECT id FROM series WHERE profileId = :profileId)")
     suspend fun deleteEpisodesByProfile(profileId: String)
@@ -987,6 +1120,10 @@ interface FavoriteDao {
     @Query("SELECT * FROM favorites ORDER BY addedAt DESC")
     suspend fun all(): List<FavoriteEntity>
 
+    /** T-130: clear all favourites (backup restore replaces them). */
+    @Query("DELETE FROM favorites")
+    suspend fun clear()
+
     @Query(
         "DELETE FROM favorites WHERE itemId IN (SELECT id FROM channels WHERE profileId = :profileId) " +
             "OR itemId IN (SELECT id FROM movies WHERE profileId = :profileId) " +
@@ -1025,6 +1162,35 @@ interface HistoryDao {
     suspend fun deleteByIds(ids: List<String>)
 
     @Query("DELETE FROM watch_history")
+    suspend fun clear()
+}
+
+/** T-034 — engine lessons (one row per channel/host key). */
+@Dao
+interface EngineLessonDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(lesson: EngineLessonEntity)
+
+    @Query("SELECT * FROM engine_lessons")
+    suspend fun all(): List<EngineLessonEntity>
+
+    @Query("SELECT * FROM engine_lessons WHERE `key` = :key LIMIT 1")
+    suspend fun byKey(key: String): EngineLessonEntity?
+
+    @Query("DELETE FROM engine_lessons WHERE updatedAt < :beforeMs")
+    suspend fun deleteOlderThan(beforeMs: Long)
+}
+
+/** T-134 — search history (newest first, cap 50). */
+@Dao
+interface SearchHistoryDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: SearchHistoryEntity)
+
+    @Query("SELECT * FROM search_history ORDER BY lastUsedAt DESC LIMIT 50")
+    suspend fun recent(): List<SearchHistoryEntity>
+
+    @Query("DELETE FROM search_history")
     suspend fun clear()
 }
 
@@ -1085,7 +1251,9 @@ class LegacyLibraryDao(
         year = null, synopsis = null, sourceId = c.profileId, seriesId = null,
         season = null, episode = null, resumePositionMs = 0L, watched = false,
         favorite = fav, updatedAt = c.updatedAt,
-        headers = M3uParser.decodeHeaders(c.headersJson)
+        headers = M3uParser.decodeHeaders(c.headersJson),
+        manifestHeaders = M3uParser.decodeHeaders(c.manifestHeadersJson),
+        manifestType = c.manifestType
     )
 
     private fun toLegacy(
@@ -1098,7 +1266,9 @@ class LegacyLibraryDao(
         season = null, episode = null,
         resumePositionMs = m.resumePositionSec * 1000L, watched = m.markedSeen,
         favorite = fav, updatedAt = m.updatedAt,
-        headers = M3uParser.decodeHeaders(m.headersJson)
+        headers = M3uParser.decodeHeaders(m.headersJson),
+        manifestHeaders = M3uParser.decodeHeaders(m.manifestHeadersJson),
+        manifestType = m.manifestType
     )
 
     private fun toLegacy(
@@ -1124,7 +1294,9 @@ class LegacyLibraryDao(
         season = e.seasonNumber, episode = e.episodeNumber,
         resumePositionMs = e.resumePositionSec * 1000L, watched = e.markedSeen,
         favorite = false, updatedAt = e.updatedAt,
-        headers = M3uParser.decodeHeaders(e.headersJson)
+        headers = M3uParser.decodeHeaders(e.headersJson),
+        manifestHeaders = M3uParser.decodeHeaders(e.manifestHeadersJson),
+        manifestType = e.manifestType
     )
 
     override suspend fun all(): List<LibraryItemEntity> {
@@ -1471,9 +1643,10 @@ class LegacyLibraryDao(
     entities = [
         ProfileEntity::class, PackageEntity::class, ChannelEntity::class,
         MovieEntity::class, SeriesEntity::class, EpisodeEntity::class,
-        FavoriteEntity::class, WatchHistoryEntity::class
+        FavoriteEntity::class, WatchHistoryEntity::class,
+        EngineLessonEntity::class, SearchHistoryEntity::class
     ],
-    version = 5,
+    version = 6,
     // T7 (Worker E): the schema is exported so migrations are
     // testable — see app/build.gradle.kts `room.schemaLocation`
     // and app/schemas/ (generated by the build, committed).
@@ -1484,6 +1657,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun catalogDao(): CatalogDao
     abstract fun favoriteDao(): FavoriteDao
     abstract fun historyDao(): HistoryDao
+    abstract fun engineLessonDao(): EngineLessonDao
+    abstract fun searchHistoryDao(): SearchHistoryDao
 
     /** Legacy projection (deprecated) — see [LegacyLibraryDao]. */
     fun libraryDao(): LibraryDao =
@@ -1515,6 +1690,60 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v1.0.7 (T-012 / T-033 / T-034 / T-035 / T-098 / T-119 / T-134).
+         * T-102 rule: a migration fills from old data where a value
+         * exists and never invents one — every new column here has a
+         * safe default (syncGen 0 = "written before generations",
+         * etag/lastModified/manifest* NULL = "unknown, as before"),
+         * so no data moves and no row is lost. Plain ADD COLUMNs +
+         * two new tables; the import stamps syncGen from the first
+         * v1.0.7 import on.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // T-102 rule: a migration that adds a DERIVED column
+                // must fill it with `UPDATE … SET new = old` inside
+                // the migration itself. This migration adds NO
+                // derived column — every new column is a fresh value
+                // (syncGen = 0, etag/lastModified/catalogFingerprint/
+                // manifestHeadersJson/manifestType = NULL) or a new
+                // table — so no UPDATE fill was needed. See
+                // Migration5To6Test (data preservation + defaults).
+                // T-012 generational switch.
+                db.execSQL("ALTER TABLE profiles ADD COLUMN syncGen INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE packages ADD COLUMN syncGen INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE channels ADD COLUMN syncGen INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE movies ADD COLUMN syncGen INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE series ADD COLUMN syncGen INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE episodes ADD COLUMN syncGen INTEGER NOT NULL DEFAULT 0")
+                // T-033 conditional fetch + T-098 catalogue fingerprint.
+                db.execSQL("ALTER TABLE profiles ADD COLUMN etag TEXT")
+                db.execSQL("ALTER TABLE profiles ADD COLUMN lastModified TEXT")
+                db.execSQL("ALTER TABLE profiles ADD COLUMN catalogFingerprint TEXT")
+                // T-119 manifest-only headers + T-035 declared manifest type.
+                db.execSQL("ALTER TABLE channels ADD COLUMN manifestHeadersJson TEXT")
+                db.execSQL("ALTER TABLE channels ADD COLUMN manifestType TEXT")
+                db.execSQL("ALTER TABLE movies ADD COLUMN manifestHeadersJson TEXT")
+                db.execSQL("ALTER TABLE movies ADD COLUMN manifestType TEXT")
+                db.execSQL("ALTER TABLE episodes ADD COLUMN manifestHeadersJson TEXT")
+                db.execSQL("ALTER TABLE episodes ADD COLUMN manifestType TEXT")
+                // T-034 engine lessons + T-134 search history.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS engine_lessons (" +
+                        "`key` TEXT NOT NULL PRIMARY KEY, " +
+                        "winningEngine TEXT, winningFormat TEXT, " +
+                        "deadRungs TEXT NOT NULL DEFAULT '', " +
+                        "updatedAt INTEGER NOT NULL DEFAULT 0)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS search_history (" +
+                        "query TEXT NOT NULL PRIMARY KEY, " +
+                        "lastUsedAt INTEGER NOT NULL DEFAULT 0)"
+                )
+            }
+        }
+
         fun get(context: android.content.Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: androidx.room.Room.databaseBuilder(
@@ -1529,7 +1758,7 @@ abstract class AppDatabase : RoomDatabase() {
                 // bump MUST ship an explicit Migration; without one
                 // Room fails loudly at open (a build-time signal)
                 // instead of silently deleting the user's data.
-                ).addMigrations(MIGRATION_4_5).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_4_5, MIGRATION_5_6).build().also { INSTANCE = it }
             }
         }
     }

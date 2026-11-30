@@ -43,11 +43,28 @@ object VlcUserAgent {
     /** "VLC/<version> LibVLC/<version>" — identical for both engines. */
     val value: String get() = "VLC/$version LibVLC/$version"
 
+    /**
+     * T-032 — fallback browser User-Agent (Chrome on Android).
+     * Used ONLY for a light probe + one full retry when a server
+     * refuses the VLC UA (403 / empty 884): the DEFAULT stays VLC
+     * for every request, and the browser UA never leaks into
+     * playback (engines keep their own UA).
+     */
+    const val FALLBACK_BROWSER_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
     /** OkHttp interceptor: stamps the VLC User-Agent on every request. */
     fun userAgentInterceptor(): okhttp3.Interceptor = okhttp3.Interceptor { chain ->
-        val request = chain.request().newBuilder()
-            .header("User-Agent", value)
-            .build()
-        chain.proceed(request)
+        val request = chain.request()
+        // T-032: an explicitly set User-Agent (the browser-UA retry)
+        // is never overwritten — the default is VLC, not a mandate.
+        if (request.header("User-Agent") != null) {
+            chain.proceed(request)
+        } else {
+            chain.proceed(
+                request.newBuilder().header("User-Agent", value).build()
+            )
+        }
     }
 }

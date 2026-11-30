@@ -629,6 +629,25 @@ object ErrorReporter {
     private fun queueFile(context: Context): File =
         File(context.applicationContext.filesDir, QUEUE_FILE)
 
+    /**
+     * T-123 (Log Viewer data half): the queued (unsent) reports as
+     * raw JSON lines, oldest first, at most [MAX_QUEUED_REPORTS].
+     * Read-only — it never removes anything (sending stays the
+     * only consumer). Never throws. The viewer SCREEN itself is a
+     * UI addition and needs a coach decision; this is the data it
+     * will read, alongside [DeviceStorage.readLogTail].
+     */
+    fun readPendingReports(context: Context): List<String> {
+        return try {
+            val file = queueFile(context)
+            if (!file.exists()) emptyList()
+            else file.readLines().filter { it.isNotBlank() }
+                .takeLast(MAX_QUEUED_REPORTS)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     /** Synchronous append + fsync: the crash path relies on this
      *  being durable BEFORE the dying process is killed. Never
      *  throws. Safe to call from any thread (including the main
@@ -685,8 +704,7 @@ object ErrorReporter {
     /** Blocking POST. Background thread ONLY — never call this from
      *  the main thread (NetworkOnMainThreadException) or from the
      *  crash handler (dying process). Never throws. */
-    private fun sendPayload(payload: JSONObject): Boolean {
-        return try {
+    private fun sendPayload(payload: JSONObject): Boolean {        return try {
             val body = payload.toString()
                 .toRequestBody("application/json".toMediaType())
             val req = Request.Builder().url(ENDPOINT).post(body).build()

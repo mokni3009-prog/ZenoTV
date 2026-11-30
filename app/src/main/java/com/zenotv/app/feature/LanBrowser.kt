@@ -23,10 +23,57 @@ import java.util.concurrent.TimeUnit
  * libraries and are exposed as "coming from the server side" only when
  * the user provides credentials — the UI offers SMB/FTP/WebDAV/UPnP
  * in v1.0.0 and the rest follow the plan's merge order (§33).
+ *
+ * T-131 (v1.0.7) — activation guards. The browser is LAN-ONLY:
+ * every listing function rejects a non-LAN host before opening any
+ * connection (see [isLanHost]); UPnP discovery is multicast, which
+ * never leaves the LAN by construction. The browser picks PLAYLIST
+ * FILES ONLY ([playlistEntries] — `.m3u` / `.m3u8` + directories to
+ * navigate): it is a way to fetch a playlist from the LAN, the same
+ * class of input as a local .m3u file — it never browses or streams
+ * a media library, so it is not a media-server client. A PIN code
+ * gates the entry point: callers must call `Dialogs.requirePin`
+ * before opening the picker (see [requiresCode]); with no code set
+ * the picker stays unavailable. The visible entry point (a 4th
+ * method row in Add List) is a UI addition and waits for a coach
+ * decision — this file is the wired, guarded half.
  */
 object LanBrowser {
 
     data class LanEntry(val name: String, val url: String, val isDirectory: Boolean)
+
+    /**
+     * T-131: true when [hostOrUrl] is a LAN address — a bare host
+     * (`192.168.1.5`, `nas.local`) or a full URL. Anything else
+     * (public IP, public hostname) is rejected: the browser never
+     * talks to the internet.
+     */
+    fun isLanHost(hostOrUrl: String): Boolean {
+        val host = try {
+            java.net.URL(hostOrUrl).host
+        } catch (_: Exception) {
+            hostOrUrl.substringBefore(':').substringBefore('/')
+        }
+        return DnsConfig.isLanHost(host)
+    }
+
+    /** T-131: the LAN picker needs the parental PIN ([Dialogs.requirePin])
+     *  — it is available only once a code is set. */
+    fun requiresCode(): Boolean =
+        com.zenotv.app.Prefs.parentalEnabled &&
+            com.zenotv.app.Prefs.isParentalCodeSet()
+
+    /**
+     * T-131: keep only what the picker may offer — directories (to
+     * navigate) and playlist files. Media files are never listed:
+     * this browser fetches playlists, it does not browse media.
+     */
+    fun playlistEntries(entries: List<LanEntry>): List<LanEntry> =
+        entries.filter { e ->
+            e.isDirectory ||
+                e.name.lowercase().endsWith(".m3u") ||
+                e.name.lowercase().endsWith(".m3u8")
+        }
 
     private val http = OkHttpClient.Builder()
         .addInterceptor(VlcUserAgent.userAgentInterceptor())
@@ -40,6 +87,9 @@ object LanBrowser {
         host: String, share: String, path: String = "",
         user: String = "guest", password: String = ""
     ): List<LanEntry> = withContext(Dispatchers.IO) {
+        // T-131: LAN only — a non-LAN host is rejected before any
+        // connection is opened.
+        if (!isLanHost(host)) return@withContext emptyList()
         try {
             val props = Properties().apply {
                 setProperty("jcifs.smb.client.responseTimeout", "10000")
@@ -64,6 +114,8 @@ object LanBrowser {
 
     /** FTP directory listing (plain FTP, passive). */
     suspend fun listFtp(url: String): List<LanEntry> = withContext(Dispatchers.IO) {
+        // T-131: LAN only.
+        if (!isLanHost(url)) return@withContext emptyList()
         try {
             val conn = URL(url).openConnection()
             conn.connectTimeout = 10_000
@@ -83,6 +135,8 @@ object LanBrowser {
     suspend fun listWebDav(
         url: String, user: String = "", password: String = ""
     ): List<LanEntry> = withContext(Dispatchers.IO) {
+        // T-131: LAN only.
+        if (!isLanHost(url)) return@withContext emptyList()
         try {
             val reqBuilder = Request.Builder()
                 .url(url)

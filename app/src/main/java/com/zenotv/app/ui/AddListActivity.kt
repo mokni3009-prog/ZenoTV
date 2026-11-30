@@ -422,6 +422,26 @@ class AddListActivity : FullScreenActivity() {
             }
             if (importing && !watchdogStarted) startImportWatchdog()
             when (p) {
+                // T-010: download phase — bytes copied to the temp
+                // file (determinate when the length is known).
+                is SourceImporter.ImportProgress.Downloading -> {
+                    overlayCounts.visibility = View.VISIBLE
+                    if (p.total != null) {
+                        overlayProgress.isIndeterminate = false
+                        overlayProgress.max = (p.total / 1024).coerceAtLeast(1).toInt()
+                        overlayProgress.progress = (p.bytes / 1024).toInt()
+                        overlayCounts.text = getString(
+                            R.string.import_downloading,
+                            formatBytes(p.bytes), formatBytes(p.total)
+                        )
+                    } else {
+                        overlayProgress.isIndeterminate = true
+                        overlayCounts.text = getString(
+                            R.string.import_downloading,
+                            formatBytes(p.bytes), "?"
+                        )
+                    }
+                }
                 is SourceImporter.ImportProgress.Discovering -> {
                     overlayCounts.visibility = View.VISIBLE
                     overlayCounts.text = getString(R.string.import_discovering, p.scanned)
@@ -719,6 +739,13 @@ class AddListActivity : FullScreenActivity() {
         }
     }
 
+    /** T-010: human-readable byte count for the download progress. */
+    private fun formatBytes(bytes: Long): String = when {
+        bytes < 1024L -> "$bytes o"
+        bytes < 1024L * 1024L -> "${bytes / 1024} Ko"
+        else -> "%.1f Mo".format(bytes.toDouble() / (1024.0 * 1024.0))
+    }
+
     private fun importFinished(p: SourceImporter.ImportProgress.Done) {
         // Reached only after the verification gate in
         // handleImportProgress (exactMatch: loaded == discovered,
@@ -736,14 +763,19 @@ class AddListActivity : FullScreenActivity() {
         // Verified complete: direct automatic passage to Live TV —
         // no button, no extra wait, no manual step. The loading page
         // hides on its own the moment verification completes.
-        Toast.makeText(
-            this,
-            getString(
-                R.string.ui_import_done,
-                p.loaded.channels, p.loaded.films, p.loaded.series
-            ),
-            Toast.LENGTH_LONG
-        ).show()
+        // T-033: a 304 (list unchanged) gets its own toast.
+        if (p.notModified) {
+            Toast.makeText(this, R.string.import_not_modified, Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(
+                this,
+                getString(
+                    R.string.ui_import_done,
+                    p.loaded.channels, p.loaded.films, p.loaded.series
+                ),
+                Toast.LENGTH_LONG
+            ).show()
+        }
         // T4: when the prune was skipped (truncated provider
         // answer / malformed section), the old rows were kept on
         // purpose — say so plainly with a second short toast.

@@ -186,8 +186,7 @@ object DeviceStorage {
     }
 
     /** Append one line to Logs/zeno-tv.log. Never throws. */
-    fun writeLog(context: Context, tag: String, message: String) {
-        try {
+    fun writeLog(context: Context, tag: String, message: String) {        try {
             val logs = subfolder(context, "Logs").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
             val file = File(logs, "zeno-tv.log")
@@ -208,6 +207,24 @@ object DeviceStorage {
                 Log.e(TAG, "writeLog failed", e)
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    /**
+     * T-123 (Log Viewer data half): the tail of Logs/zeno-tv.log —
+     * the last [maxChars] characters, never more. Read-only, never
+     * throws, returns "" when there is no log. The viewer SCREEN
+     * itself is a UI addition and needs a coach decision; this is
+     * the data it will read.
+     */
+    fun readLogTail(context: Context, maxChars: Int = 64 * 1024): String {
+        return try {
+            val file = File(subfolder(context, "Logs"), "zeno-tv.log")
+            if (!file.exists()) return ""
+            val text = file.readText()
+            if (text.length <= maxChars) text else text.takeLast(maxChars)
+        } catch (_: Throwable) {
+            ""
         }
     }
 }

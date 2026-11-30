@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.util.Log
 import com.zenotv.app.DnsConfig
+import com.zenotv.app.Prefs
 import com.zenotv.app.VlcUserAgent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +83,42 @@ class StabilityManager(private val context: Context) {
         const val MAX_SILENT_RETRIES = 3
         /** Backoff between silent retries (ms), doubled each time. */
         const val RETRY_BACKOFF_BASE_MS = 1_000L
+
+        /** T-039 — protocol timeouts (SwiftTV N-02): UDP/RTSP/RTP
+         *  need longer to produce tracks / a first frame than HTTP.
+         *  no-track 5.5 s (HTTP) / 7.5 s (UDP/RTSP/RTP); first frame
+         *  9.5 s (HTTP) / 12 s (UDP/RTSP/RTP). These supersede the
+         *  flat 8 s values of T-07/T-017. */
+        const val NO_TRACK_TIMEOUT_HTTP_MS = 5_500L
+        const val NO_TRACK_TIMEOUT_STREAM_MS = 7_500L
+        const val FIRST_FRAME_TIMEOUT_HTTP_MS = 9_500L
+        const val FIRST_FRAME_TIMEOUT_STREAM_MS = 12_000L
+
+        /** True for the slow-start streaming protocols (T-039). */
+        fun isSlowStartProtocol(uri: String): Boolean {
+            val scheme = uri.substringBefore("://").lowercase()
+            return scheme == "rtsp" || scheme == "rtp" || scheme == "udp"
+        }
+
+        /** T-039: how long to wait for tracks before NoVideo. */
+        fun noTrackTimeoutMs(uri: String): Long =
+            if (isSlowStartProtocol(uri)) NO_TRACK_TIMEOUT_STREAM_MS
+            else NO_TRACK_TIMEOUT_HTTP_MS
+
+        /** T-039: how long to wait for the first frame. */
+        fun firstFrameTimeoutMs(uri: String): Long =
+            if (isSlowStartProtocol(uri)) FIRST_FRAME_TIMEOUT_STREAM_MS
+            else FIRST_FRAME_TIMEOUT_HTTP_MS
+
+        /** T-045 — learned buffer: +2 s start / +4 s resume per
+         *  level, max 2 levels. A clean run is >= 120 s of
+         *  sustained play with no rebuffer; 5 in a row shrink one
+         *  level. */
+        const val LEARNED_BUFFER_MAX_LEVEL = 2
+        const val LEARNED_BUFFER_START_STEP_MS = 2_000
+        const val LEARNED_BUFFER_RESUME_STEP_MS = 4_000
+        const val CLEAN_RUN_MIN_MS = 120_000L
+        const val CLEAN_RUNS_TO_SHRINK = 5
 
         private const val TAG = "StabilityManager"
     }
@@ -269,24 +306,62 @@ class StabilityManager(private val context: Context) {
 
     fun bufferProfile(): BufferProfile {
         val base = PROFILES[_networkClass.value] ?: PROFILES.getValue(NetworkClass.FAST)
+        // T-045: learned growth (+2 s start / +4 s resume per level,
+        // max 2) — applied to the base profile, before the memory
+        // adjustments below; the next play reads the new level.
+        val level = Prefs.learnedBufferLevel(_networkClass.value.name)
+        val grown = if (level > 0) base.copy(
+            minBufferMs = base.minBufferMs + LEARNED_BUFFER_START_STEP_MS * level,
+            forPlaybackAfterRebufferMs = base.forPlaybackAfterRebufferMs +
+                LEARNED_BUFFER_RESUME_STEP_MS * level
+        ) else base
         if (criticalMemoryPressure) {
             // T-21 emergency shrink: 24 MiB worth of buffer — the
             // smallest profile that still plays — until the next
             // prepare (which clears the pressure, see
             // PlayerController.startEngine).
-            return base.copy(
-                minBufferMs = minOf(base.minBufferMs, 8_000),
+            return grown.copy(
+                minBufferMs = minOf(grown.minBufferMs, 8_000),
                 maxBufferMs = 24_000,
-                forPlaybackMs = minOf(base.forPlaybackMs, 2_000),
+                forPlaybackMs = minOf(grown.forPlaybackMs, 2_000),
                 forPlaybackAfterRebufferMs = minOf(
-                    base.forPlaybackAfterRebufferMs, 3_000
+                    grown.forPlaybackAfterRebufferMs, 3_000
                 )
             )
         }
-        if (lowRamScale >= 1f) return base
-        return base.copy(
-            maxBufferMs = (base.maxBufferMs * lowRamScale).toInt().coerceAtLeast(15_000)
+        if (lowRamScale >= 1f) return grown
+        return grown.copy(
+            maxBufferMs = (grown.maxBufferMs * lowRamScale).toInt().coerceAtLeast(15_000)
         )
+    }
+
+    /** T-047: a stutter (3 rebuffers in 120 s) grows the learned
+     *  buffer one level (max 2) for this network class and resets
+     *  the clean-run counter. Applies from the NEXT play. */
+    fun recordStutter() {
+        val net = _networkClass.value.name
+        val level = (Prefs.learnedBufferLevel(net) + 1)
+            .coerceAtMost(LEARNED_BUFFER_MAX_LEVEL)
+        Prefs.setLearnedBufferLevel(net, level)
+        Prefs.setCleanBufferRuns(net, 0)
+        Log.i(TAG, "Learned buffer grew to level $level on $net (stutter)")
+    }
+
+    /** T-045: a clean run (>= 120 s, no rebuffer) counts toward
+     *  shrinking the learned buffer — 5 in a row drop one level. */
+    fun recordCleanRun(playedMs: Long) {
+        if (playedMs < CLEAN_RUN_MIN_MS) return
+        val net = _networkClass.value.name
+        val runs = Prefs.cleanBufferRuns(net) + 1
+        if (runs >= CLEAN_RUNS_TO_SHRINK) {
+            val level = (Prefs.learnedBufferLevel(net) - 1).coerceAtLeast(0)
+            Prefs.setLearnedBufferLevel(net, level)
+            Prefs.setCleanBufferRuns(net, 0)
+            Log.i(TAG, "Learned buffer shrank to level $level on $net " +
+                "($CLEAN_RUNS_TO_SHRINK clean runs)")
+        } else {
+            Prefs.setCleanBufferRuns(net, runs)
+        }
     }
 
     // NOTE (plan §34): the silent-retry budget, the backoff and the

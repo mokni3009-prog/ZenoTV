@@ -21,8 +21,8 @@ android {
         applicationId = "com.zenotv.app"
         minSdk = 23
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = 8
+        versionName = "1.0.7"
         // T7 (Worker E): the migration test runs on a device/emulator.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Restrict packaged native libraries to the two ARM ABIs.
@@ -133,6 +133,9 @@ dependencies {
     // playback + notification) + UI surface.
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
+    // T-060: the explicit RTSP factory (8 s timeout) lives in the
+    // separate rtsp artifact — same stable 1.11.1 line as the rest.
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.11.1")
     implementation("androidx.media3:media3-database:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")
     implementation("androidx.media3:media3-common:1.11.1")

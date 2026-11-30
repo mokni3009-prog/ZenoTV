@@ -30,6 +30,12 @@ data class PlaySource(
     val mimeType: String? = null,
     val isLive: Boolean = false,
     val headers: Map<String, String> = emptyMap(),
+    /** T-119: manifest-only headers — applied to manifest
+     *  requests only, never to media segments. */
+    val manifestHeaders: Map<String, String> = emptyMap(),
+    /** T-035: declared manifest type ("hls" / "mpd") — null
+     *  when the playlist declares none. */
+    val manifestType: String? = null,
     val drmLicenseUrl: String? = null,
     val subtitleUri: String? = null, // external subtitle file/URL
     val chapters: List<Chapter> = emptyList(),
@@ -155,9 +161,20 @@ interface IPlayerEngine {
      *  the same profile, translated per engine. Default no-op so engines
      *  that do not need it keep working. */
     fun setBufferProfile(profile: StabilityManager.BufferProfile) {}
-    /** T-13: bytes pulled since prepare (-1 = this engine cannot
-     *  count them — VLC/mpv). The coordinator diagnoses a slow
-     *  connection from these two numbers. */
+    /** T-057: rebuild with decoder fallback on the NEXT build only
+     *  (the retry build, never the default build). Default no-op. */
+    fun setDecoderFallbackForNextBuild(enabled: Boolean) {}
+    /** T-016: the mpv start-failure ladder step to apply before the
+     *  next prepare. Default no-op (mpv only). */
+    fun setMpvLadderStep(step: MpvStartLadder.Step) {}
+    /** T-126: content frame rate in fps, or -1 when unknown. */
+    fun videoFrameRate(): Float = -1f
+    /** T-034: true when the engine had to fall back to HLS for a
+     *  `.ts` URL (the host serves manifests, not raw TS). */
+    val hlsFallbackUsed: Boolean get() = false
+    /** T-13 (Worker E): bytes pulled since prepare (-1 = this engine
+     *  cannot count them — VLC/mpv). The coordinator diagnoses a
+     *  slow connection from these two numbers. */
     fun bytesPulledSincePrepare(): Long = -1L
     /** T-13: average bitrate since prepare, bps (-1 = unknown). */
     fun avgBpsSincePrepare(): Long = -1L

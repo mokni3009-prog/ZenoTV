@@ -39,6 +39,20 @@ class SettingsActivity : FullScreenActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
+
+        // T-028 — Kids Lock: Settings is PIN-gated when the lock is
+        // on (parental enabled + a code set). The code is checked
+        // salted-hash only (Prefs.checkParentalCode); cancel or a
+        // wrong code closes Settings without entering it. Dormant
+        // until a UI writes Prefs.kidsLock (no switch exists yet —
+        // the pref defaults off, so nothing changes today).
+        if (Prefs.kidsLock && Prefs.parentalEnabled && Prefs.isParentalCodeSet()) {
+            Dialogs.requirePin(
+                this,
+                onOk = {},
+                onCancel = { finish() }
+            )
+        }
         SideRail.bind(this, RailSection.SETTINGS, collapsed = false)
 
         engineButtons = mapOf(

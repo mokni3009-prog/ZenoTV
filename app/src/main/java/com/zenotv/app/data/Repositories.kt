@@ -463,6 +463,19 @@ object MediaStoreRepository {
 /** OpenSubtitles REST client — needs an API key from Settings (off by default). */
 object SubtitleDownloader {
 
+    /**
+     * T-120: the key-gated entry point — reads the stored key from
+     * [Prefs.openSubtitlesKey]. With no key stored (the default)
+     * this is a no-op returning an empty list: the feature is OFF
+     * until the user pastes a key in Settings. The UI call site
+     * (a subtitle picker in the player) is a UI addition and waits
+     * for a coach decision.
+     */
+    suspend fun searchWithStoredKey(
+        query: String, languages: String = "fr,en,ar"
+    ): List<SubtitleResult> =
+        search(com.zenotv.app.Prefs.openSubtitlesKey, query, languages)
+
     private val http = OkHttpClient.Builder()
         .addInterceptor(VlcUserAgent.userAgentInterceptor())
         .dns(DnsConfig.currentDns)
@@ -523,6 +536,16 @@ object SubtitleDownloader {
 
 /** TMDb posters/metadata — needs an API key from Settings (off by default). */
 object TmdbClient {
+
+    /**
+     * T-121: the key-gated entry point — reads the stored key from
+     * [Prefs.tmdbKey]. With no key stored (the default) this is a
+     * no-op returning null: the feature is OFF until the user pastes
+     * a key in Settings. The UI call site (posters in the VOD detail
+     * panel) is a UI addition and waits for a coach decision.
+     */
+    suspend fun searchMovieWithStoredKey(query: String): TmdbResult? =
+        searchMovie(com.zenotv.app.Prefs.tmdbKey, query)
 
     private val http = OkHttpClient.Builder()
         .addInterceptor(VlcUserAgent.userAgentInterceptor())

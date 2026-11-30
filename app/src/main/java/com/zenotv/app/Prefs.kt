@@ -27,6 +27,45 @@ object Prefs {
     private fun int(key: String, def: Int) = prefs.getInt(key, def)
     private fun setInt(key: String, v: Int) = prefs.edit().putInt(key, v).apply()
 
+    /** T-130: the whole settings map (for the user backup). Keys are
+     *  the raw preference keys; values are String / Int / Long /
+     *  Float / Boolean / Set<String>. The parental code travels as
+     *  its salt:hash — never plaintext. */
+    fun snapshotAll(): Map<String, Any?> = prefs.all.toMap()
+
+    /** T-130: write a snapshot back (see [snapshotAll]). Unknown or
+     *  mistyped values are skipped, never crash. */
+    fun restoreAll(values: Map<String, Any?>) {
+        val edit = prefs.edit()
+        for ((key, v) in values) {
+            when (v) {
+                is String -> edit.putString(key, v)
+                is Int -> edit.putInt(key, v)
+                is Long -> edit.putLong(key, v)
+                is Float -> edit.putFloat(key, v)
+                is Boolean -> edit.putBoolean(key, v)
+                is Set<*> -> {
+                    @Suppress("UNCHECKED_CAST")
+                    edit.putStringSet(key, v as Set<String>)
+                }
+                else -> {
+                    // Numbers arrive from JSON as Int/Long/Double —
+                    // a Double is stored as its Float value.
+                    if (v is Double) edit.putFloat(key, v.toFloat())
+                }
+            }
+        }
+        edit.apply()
+    }
+
+    /** T-135: per-action remote-shortcut override (a KeyEvent
+     *  keyCode; 0 = the action's default key). Stored under
+     *  `remote_key_<ACTION>`. The assignment UI (a rebind screen)
+     *  waits for a coach decision — this is the keys-only layer. */
+    fun remoteKeyOverride(action: String): Int = prefs.getInt("remote_key_$action", 0)
+    fun setRemoteKeyOverride(action: String, keyCode: Int) =
+        prefs.edit().putInt("remote_key_$action", keyCode).apply()
+
     // --- Playback engine (§35: 4 choices, default = "Par défaut") ---
     /** Stored value: "auto" (default) / "exo" / "vlc" / "mpv". */
     var defaultEngine: String
@@ -341,9 +380,33 @@ object Prefs {
         get() = prefs.getInt("sleep_timer", 0)
         set(v) = prefs.edit().putInt("sleep_timer", v).apply()
 
+    /** T-044: socket-only preconnect to neighbouring channels while
+     *  zapping (max 2 s, silent failure). Opt-in, off by default. */
+    var zapPreconnect: Boolean
+        get() = bool("zap_preconnect", false)
+        set(v) = setBool("zap_preconnect", v)
+
     var kidsLock: Boolean
         get() = bool("kids_lock", false)
         set(v) = setBool("kids_lock", v)
+
+    // T-045/T-047 — learned buffer state, per network class (keyed
+    // by the class name: FAST / LTE / SLOW). Runtime-learned, not a
+    // user setting: the level grows one step on a stutter (3
+    // rebuffers in 120 s, max 2) and shrinks one step after 5
+    // consecutive clean runs of >= 120 s. Read by
+    // StabilityManager.bufferProfile() at every startEngine().
+    fun learnedBufferLevel(networkName: String): Int =
+        int("learned_buffer_level_$networkName", 0).coerceIn(0, 2)
+
+    fun setLearnedBufferLevel(networkName: String, level: Int) =
+        setInt("learned_buffer_level_$networkName", level.coerceIn(0, 2))
+
+    fun cleanBufferRuns(networkName: String): Int =
+        int("clean_buffer_runs_$networkName", 0).coerceAtLeast(0)
+
+    fun setCleanBufferRuns(networkName: String, runs: Int) =
+        setInt("clean_buffer_runs_$networkName", runs.coerceAtLeast(0))
 
     /** OpenSubtitles API key (empty = subtitle download off). */
     var openSubtitlesKey: String

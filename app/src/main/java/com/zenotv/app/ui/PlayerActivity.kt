@@ -1,9 +1,11 @@
 package com.zenotv.app.ui
 
+import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -18,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
+import com.zenotv.app.Prefs
 import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
 import com.zenotv.app.data.AppDatabase
@@ -103,6 +106,9 @@ class PlayerActivity : FullScreenActivity() {
     /** Numbered visible channels (plan §36) handed to the controller
      *  for zapping / CH PREV / digit entry. */
     private var channelSources: List<PlaySource> = emptyList()
+    /** T-103: the catalog signature [channelSources] was built under
+     *  (null until the first build). */
+    private var channelListSignature: String? = null
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var topBar: View
@@ -254,6 +260,11 @@ class PlayerActivity : FullScreenActivity() {
                     ContentStore.channelPlaySources(this@PlayerActivity)
                 }
                 channelSources = sources
+                // T-103: stamp the zap list with the catalog
+                // signature it was built under.
+                channelListSignature = withContext(Dispatchers.IO) {
+                    ContentStore.catalogSignature(this@PlayerActivity)
+                }
                 controller.setChannelList(
                     sources,
                     sources.firstOrNull { it.id == currentItemId }
@@ -1023,10 +1034,98 @@ class PlayerActivity : FullScreenActivity() {
         return super.onKeyLongPress(keyCode, event)
     }
 
+    /** T-103: the zap list is a cached catalog snapshot — if the
+     *  profile set changed while another screen was on top
+     *  (Settings → Profiles → disable), rebuild it before any zap
+     *  can use the stale list. The stream already playing is left
+     *  alone (only the list is stale, not the playback). Live only:
+     *  VOD has no zap list. */
+    override fun onResume() {
+        super.onResume()
+        if (!isLive) return
+        lifecycleScope.launch {
+            val sig = withContext(Dispatchers.IO) {
+                ContentStore.catalogSignature(this@PlayerActivity)
+            }
+            if (sig == channelListSignature) return@launch
+            val sources = withContext(Dispatchers.IO) {
+                ContentStore.channelPlaySources(this@PlayerActivity)
+            }
+            channelSources = sources
+            channelListSignature = sig
+            controller.setChannelList(
+                sources,
+                sources.firstOrNull { it.id == currentItemId }
+            )
+            controller.setPreviousChannel(
+                UiSession.previousChannelId?.let { id ->
+                    sources.firstOrNull { it.id == id }
+                }
+            )
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         saveResume(controller.currentSnapshot().positionMs)
         controller.updatePlaybackState()
+    }
+
+    /**
+     * T-023 — Picture-in-Picture: pressing Home (or switching apps)
+     * while a video is playing drops the player into a PiP window
+     * instead of leaving it behind. Gated on [Prefs.pipAuto]
+     * (default on) + the device actually supporting PiP (phones /
+     * tablets; Android TV reports no PiP feature, so nothing
+     * happens there) + a video actually playing. API 26+.
+     */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (!Prefs.pipAuto) return
+        if (isFinishing) return
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        if (controller.uiState.value.engineState !is EngineState.Playing) return
+        try {
+            enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+        } catch (_: Exception) {
+            // PiP refused (e.g. an activity above us) — the player
+            // just keeps playing behind the launcher instead.
+        }
+    }
+
+    /**
+     * T-023 — in PiP the app's own HUD (top/bottom bars, big play
+     * button, OSDs) is hidden: the window is tiny and the system
+     * supplies its own PiP controls. Leaving PiP restores the HUD
+     * (which auto-hides again after the usual delay).
+     */
+    @Deprecated("Deprecated in Java")
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode)
+        if (isInPictureInPictureMode) {
+            handler.removeCallbacks(hideHud)
+            setHudVisible(false)
+        } else {
+            setHudVisible(true)
+        }
+    }
+
+    /**
+     * T-024 — background play: when [Prefs.backgroundPlay] is off,
+     * leaving the player (Home / another app / Back) pauses the
+     * audio instead of letting the foreground service keep it
+     * playing — the service's own 5 s idle grace then removes the
+     * notification. PiP is exempt (the point of PiP is to keep
+     * playing while the activity is stopped). When background play
+     * is on (default), nothing happens here: the service owns it.
+     */
+    override fun onStop() {
+        super.onStop()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) return
+        if (!Prefs.backgroundPlay) {
+            controller.pause()
+        }
     }
 
     override fun onDestroy() {

@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.zenotv.app.Prefs
 import com.zenotv.app.R
 import com.zenotv.app.data.AppDatabase
 import com.zenotv.app.data.ContentKind
@@ -153,8 +154,41 @@ class ProfilesActivity : FullScreenActivity() {
 
     private fun toggleSource(source: PlaylistSourceEntity, enabled: Boolean) {
         lifecycleScope.launch(Dispatchers.IO) {
-            AppDatabase.get(this@ProfilesActivity).libraryDao()
-                .upsertSource(source.copy(enabled = enabled))
+            val db = AppDatabase.get(this@ProfilesActivity)
+            db.libraryDao().upsertSource(source.copy(enabled = enabled))
+            if (!enabled) {
+                // T-095: disabling the profile that owns the current
+                // / previous channel re-points the session indicators
+                // at the first channel of the first remaining enabled
+                // profile (or clears them when none remains) — in the
+                // same user action, never left dangling until the
+                // next launch. (Delete already clears them in
+                // deleteSource; Worker E T11 cleans favorites/history
+                // in the delete transaction.)
+                val catalog = db.catalogDao()
+                suspend fun belongsToDisabled(itemId: String?): Boolean {
+                    if (itemId == null) return false
+                    if (catalog.channelById(itemId)?.profileId == source.id) return true
+                    if (catalog.movieById(itemId)?.profileId == source.id) return true
+                    if (catalog.seriesById(itemId)?.profileId == source.id) return true
+                    return false
+                }
+                if (belongsToDisabled(UiSession.currentChannelId) ||
+                    belongsToDisabled(UiSession.previousChannelId)
+                ) {
+                    val firstChannel = db.profileDao().enabled()
+                        .firstNotNullOfOrNull { pid ->
+                            catalog.channelsByProfile(pid.id).firstOrNull()?.id
+                        }
+                    if (belongsToDisabled(UiSession.currentChannelId)) {
+                        UiSession.currentChannelId = firstChannel
+                        UiSession.currentChannelTitle = null
+                    }
+                    if (belongsToDisabled(UiSession.previousChannelId)) {
+                        UiSession.previousChannelId = firstChannel
+                    }
+                }
+            }
             withContext(Dispatchers.Main) {
                 Toast.makeText(
                     this@ProfilesActivity,
@@ -174,6 +208,18 @@ class ProfilesActivity : FullScreenActivity() {
     }
 
     private fun confirmDelete(source: PlaylistSourceEntity) {
+        // T-139 — delete protection: deleting a profile needs the
+        // parental PIN when parental is enabled (hash-checked via
+        // Prefs.checkParentalCode — the code is never read back).
+        // The existing confirm dialog follows the PIN.
+        if (Prefs.parentalEnabled && Prefs.isParentalCodeSet()) {
+            Dialogs.requirePin(this) { confirmDeleteAfterPin(source) }
+            return
+        }
+        confirmDeleteAfterPin(source)
+    }
+
+    private fun confirmDeleteAfterPin(source: PlaylistSourceEntity) {
         Dialogs.confirmDelete(
             this,
             getString(R.string.ui_delete_profile_title),

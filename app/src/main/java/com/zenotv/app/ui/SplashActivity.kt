@@ -55,6 +55,19 @@ class SplashActivity : FullScreenActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_splash)
 
+        // T-100: sweep interrupted-download partials at startup
+        // (older than 2 days, cache dir only) — fire-and-forget on
+        // IO, never blocks the splash or the navigation.
+        lifecycleScope.launch {
+            try {
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.zenotv.app.data.SourceImporter
+                        .cleanupStalePartials(cacheDir)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
         val logo = findViewById<ImageView>(R.id.splashLogo)
         startLogoAnimation(logo)
         // Sliding gradient thumb: 120dp thumb in a 300dp track -> 180dp travel.
@@ -130,10 +143,13 @@ class SplashActivity : FullScreenActivity() {
             // A profile row alone is NOT content (R-00A: the row can
             // survive while CASCADE wiped its rows): only go to
             // Live TV when at least one row is really stored.
+            // T-101: rows of ENABLED profiles only — a disabled
+            // profile's parked rows must not route to a Live TV
+            // that would show empty.
             val storedRows = try {
                 withContext(kotlinx.coroutines.Dispatchers.IO) {
                     var total = 0
-                    for (p in db.profileDao().all()) {
+                    for (p in db.profileDao().enabled()) {
                         total += db.catalogDao().countChannelsByProfile(p.id)
                         total += db.catalogDao().countMoviesByProfile(p.id)
                         total += db.catalogDao().countSeriesByProfile(p.id)

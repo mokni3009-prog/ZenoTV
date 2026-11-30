@@ -39,22 +39,34 @@ object Dialogs {
         dialog.show()
     }
 
-    /** PIN dialog (4 digits). onPin receives the entered code. */
-    fun showPinDialog(context: Context, onPin: (String) -> Unit) {
+    /** PIN dialog (4 digits). onPin receives the entered code.
+     *  onCancel fires when the dialog is dismissed WITHOUT a
+     *  successful PIN (Cancel / Back) — never after onPin.
+     *  NOTE: onCancel comes BEFORE onPin so a trailing lambda at a
+     *  call site still binds to onPin (Kotlin binds it to the last
+     *  function parameter). */
+    fun showPinDialog(
+        context: Context,
+        onCancel: (() -> Unit)? = null,
+        onPin: (String) -> Unit
+    ) {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_pin, null)
         val field = view.findViewById<EditText>(R.id.pinField)
         val error = view.findViewById<TextView>(R.id.pinError)
+        var handled = false
         val dialog = AlertDialog.Builder(context)
             .setTitle(R.string.ui_pin_title)
             .setView(view)
             .setPositiveButton(R.string.ui_ok, null)
             .setNegativeButton(R.string.ui_cancel, null)
             .create()
+        dialog.setOnDismissListener { if (!handled) onCancel?.invoke() }
         dialog.setOnShowListener {
             field.requestFocus()
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val code = field.text.toString()
                 if (code.length == 4 && code.all { it.isDigit() }) {
+                    handled = true
                     dialog.dismiss()
                     onPin(code)
                 } else {
@@ -67,16 +79,29 @@ object Dialogs {
 
     /** Ask for the parental code; runs [onOk] only when it matches.
      *  T3: the check is the salted-hash comparison in Prefs — the
-     *  code itself is never read back anywhere. */
-    fun requirePin(context: Context, onOk: () -> Unit) {
+     *  code itself is never read back anywhere.
+     *  onCancel fires when authentication did NOT succeed (dialog
+     *  dismissed, or a wrong code).
+     *  NOTE: onCancel comes BEFORE onOk so a trailing lambda at a
+     *  call site still binds to onOk (Kotlin binds it to the last
+     *  function parameter). */
+    fun requirePin(
+        context: Context,
+        onCancel: (() -> Unit)? = null,
+        onOk: () -> Unit
+    ) {
         if (!com.zenotv.app.Prefs.isParentalCodeSet()) {
             Toast.makeText(context, R.string.ui_manage_no_code, Toast.LENGTH_LONG).show()
+            onCancel?.invoke()
             return
         }
-        showPinDialog(context) { code ->
+        showPinDialog(context, onPin = { code ->
             if (com.zenotv.app.Prefs.checkParentalCode(code)) onOk()
-            else Toast.makeText(context, R.string.ui_pin_wrong, Toast.LENGTH_SHORT).show()
-        }
+            else {
+                Toast.makeText(context, R.string.ui_pin_wrong, Toast.LENGTH_SHORT).show()
+                onCancel?.invoke()
+            }
+        }, onCancel = onCancel)
     }
 
     /** Info sheet: name + source + basic facts. No programme data. */

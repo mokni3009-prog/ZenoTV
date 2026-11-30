@@ -109,10 +109,12 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:parentActivityName=".ui.LiveTvActivity" />
 
-        <!-- Full player: force landscape for every video (UI_SPEC §2). -->
+        <!-- Full player: force landscape for every video (UI_SPEC §2).
+             T-023: PiP (auto-enter on Home, gated on Prefs.pipAuto). -->
         <activity
             android:name=".ui.PlayerActivity"
             android:exported="false"
+            android:supportsPictureInPicture="true"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:parentActivityName=".ui.LiveTvActivity" />

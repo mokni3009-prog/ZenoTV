@@ -267,6 +267,14 @@
     <string name="import_discovering">Découverte de la liste… %1$d ligne(s) scannée(s)</string>
     <string name="import_discovered">Découvert : %1$d chaîne(s) · %2$d film(s) · %3$d série(s)</string>
     <string name="import_loading">Chargement… %1$d / %2$d</string>
+    <!-- v1.0.7 (T-010): download phase — bytes copied so far. -->
+    <string name="import_downloading">Téléchargement… %1$s / %2$s</string>
+    <!-- v1.0.7 (T-033): the server answered 304 — list unchanged. -->
+    <string name="import_not_modified">La liste n'a pas changé</string>
+    <!-- v1.0.7 (T-129): failover to an alternate source. -->
+    <string name="failover_source">Basculement vers une autre source…</string>
+    <!-- v1.0.7 (T-025): the sleep timer stopped playback. -->
+    <string name="sleep_timer_done">Minuteur de sommeil : lecture arrêtée</string>
     <string name="import_saving">Enregistrement… %1$d / %2$d</string>
     <string name="import_verifying">Vérification…</string>
     <!-- v1.0.6: stall watchdog — the import proved nothing for 45 s -->

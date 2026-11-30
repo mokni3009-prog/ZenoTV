@@ -3,6 +3,7 @@ package com.zenotv.app.data
 import com.zenotv.app.DnsConfig
 import com.zenotv.app.Prefs
 import com.zenotv.app.VlcUserAgent
+import com.zenotv.app.player.HostCooldown
 
 import android.content.Context
 import android.net.Uri
@@ -17,6 +18,7 @@ import okhttp3.Request
 import java.io.BufferedReader
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Complete source import — the no-omissions rule (rule 12-أ).
@@ -75,9 +77,11 @@ object SourceImporter {
     )
 
     sealed class ImportProgress {
-        data class Discovering(val scanned: Int) : ImportProgress()
+        /** T-010: download phase — bytes copied to the temp file so far. */
+        data class Downloading(val bytes: Long, val total: Long?) : ImportProgress()
+        data class Discovering(val scanned: Int, val bytesRead: Long = 0L) : ImportProgress()
         data class Discovered(val counts: SourceCounts, val malformed: Int) : ImportProgress()
-        data class Loading(val loaded: Int, val total: Int) : ImportProgress()
+        data class Loading(val loaded: Int, val total: Int, val bytesRead: Long = 0L) : ImportProgress()
         /**
          * Write phase (v1.0.3): rows are being saved to Room, in
          * batches of 500. The bar left the user at "100%" with no
@@ -92,6 +96,9 @@ object SourceImporter {
             val loaded: SourceCounts,
             val malformed: Int,
             val exactMatch: Boolean,
+            /** T-033: the server answered 304 — the list did not
+             *  change, so nothing was parsed, written or deleted. */
+            val notModified: Boolean = false,
             /** T4/T5: the stale prune was skipped — see [ImportResult]. */
             val pruneSkipped: Boolean = false
         ) : ImportProgress()
@@ -183,13 +190,32 @@ object SourceImporter {
      * Only the error TYPE is logged, never the message (it can
      * embed SQL or a URL).
      */
+    /**
+     * T-011 — classified failure messages: the user sees WHAT went
+     * wrong and what to do, not a generic "try again". Only the
+     * error TYPE is logged, never the message (it can embed SQL or
+     * a URL). UI-only, and the import path still never calls
+     * ErrorReporter.
+     */
     internal fun safeImportMessage(t: Throwable): String {
         android.util.Log.e("SourceImporter", "import failed: ${t.javaClass.simpleName}")
         return when (t) {
             is android.database.sqlite.SQLiteException ->
                 "Échec de l'enregistrement : veuillez réessayer"
+            is java.net.SocketTimeoutException ->
+                "Le serveur met trop de temps à répondre — vérifiez votre connexion et réessayez"
+            is java.net.UnknownHostException ->
+                "Serveur introuvable : vérifiez l'adresse et votre connexion"
+            is java.net.ConnectException ->
+                "Impossible de joindre le serveur : vérifiez l'adresse et réessayez"
+            is javax.net.ssl.SSLException ->
+                "Connexion sécurisée refusée par le serveur"
+            is java.io.FileNotFoundException ->
+                "Fichier introuvable : vérifiez le chemin"
             is java.io.IOException ->
                 "Échec du chargement : vérifiez votre connexion et réessayez"
+            is OutOfMemoryError ->
+                "Liste trop lourde pour la mémoire de l'appareil"
             else -> "Échec du chargement : veuillez réessayer"
         }
     }
@@ -259,8 +285,356 @@ object SourceImporter {
         // failure the user retries manually from the add screen.
         .retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        // T-007: per-read idle timeout 20 s + a 120 s total call
+        // cap. readTimeout is per-read IDLE time: a slow server
+        // that keeps trickling bytes is never cut mid-download —
+        // only a stalled connection is. The call cap bounds the
+        // whole download (a 150 000-entry list at a crawl still
+        // finishes inside it; a dead connection does not hang
+        // the import for ever).
+        // T-110: this client is the import pool — its own instance,
+        // never shared with playback (ExoEngine builds its own
+        // OkHttpDataSource client), so a huge download cannot
+        // starve the player of connections.
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
         .build()
+
+    // ------------------------------------------------------------------
+    // Download helpers (v1.0.7): cooldown, probe, conditional fetch,
+    // byte progress, diagnostics, truncated-list detection.
+    // ------------------------------------------------------------------
+
+    /** T-005: host cooldowns, process-local (see HostCooldown). */
+    private val hostCooldown = HostCooldown()
+
+    private fun hostOf(url: String): String = try {
+        java.net.URI(url).host?.lowercase().orEmpty()
+    } catch (_: Exception) {
+        ""
+    }
+
+    /**
+     * T-112 — redact a URL before it is ever logged: userinfo,
+     * tokens, passwords, MACs and keys in the query or the path
+     * are replaced by `***`. The URL itself is never logged
+     * unredacted on the import path. Pure, unit-tested.
+     */
+    internal fun redactUrl(url: String): String {
+        var out = url
+        // userinfo: scheme://user:pass@host → scheme://***@host
+        out = out.replace(Regex("://[^/@\\s]+@"), "://***@")
+        // sensitive query / path params: name=value → name=***
+        val sensitive = Regex(
+            "(?i)(token|password|passwd|pass|mac|username|user|api[-_]?key|key|secret|auth)=[^&\\s/]*"
+        )
+        out = sensitive.replace(out) { it.groupValues[1] + "=***" }
+        return out
+    }
+
+    /**
+     * T-009 — true when the downloaded file looks cut short: its
+     * last line is an `#EXTINF` with no URL after it, or its last
+     * line is another `#` directive with no trailing newline (a
+     * list that ends mid-directive). A media playlist ending with
+     * `#EXT-X-ENDLIST` is complete, with or without a newline.
+     * Pure file read (last 4 KiB only), unit-tested.
+     */
+    internal fun tailLooksCut(file: java.io.File): Boolean {
+        if (!file.exists() || file.length() == 0L) return false
+        return try {
+            val size = file.length()
+            val take = minOf(size, 4096L).toInt()
+            val buf = ByteArray(take)
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(size - take)
+                raf.readFully(buf)
+            }
+            val text = String(buf, Charsets.UTF_8)
+            val endsWithNewline = text.endsWith("\n")
+            val lastLine = text.substringAfterLast('\n').trim()
+            if (lastLine.startsWith("#EXTINF")) return true
+            if (!endsWithNewline && lastLine.startsWith("#") &&
+                lastLine != "#EXT-X-ENDLIST"
+            ) return true
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Counts bytes pulled through the stream (T-010 progress). */
+    private class CountingInputStream(
+        input: java.io.InputStream, private val counter: AtomicLong
+    ) : java.io.FilterInputStream(input) {
+        override fun read(): Int {
+            val b = super.read()
+            if (b >= 0) counter.addAndGet(1)
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = super.read(b, off, len)
+            if (n > 0) counter.addAndGet(n.toLong())
+            return n
+        }
+    }
+
+    /** One downloaded list (temp file) + its response validators. */
+    private data class DownloadedList(
+        val file: java.io.File,
+        val contentType: String?,
+        val forceSingleStream: Boolean,
+        val httpFailure: Pair<Int, String>?,
+        /** T-033: validators the server sent with this response. */
+        val etag: String?,
+        val lastModified: String?
+    )
+
+    /** Result of one HTTP attempt (T-006 / T-032 / T-033). */
+    private sealed class DownloadOutcome {
+        data class Ok(val downloaded: DownloadedList) : DownloadOutcome()
+        /** T-033: HTTP 304 — the list did not change. */
+        object NotModified : DownloadOutcome()
+        /** Empty 884 body (T-006: one delayed last request follows). */
+        object Empty884 : DownloadOutcome()
+        data class Failed(
+            val message: String,
+            /** The server refused (429 / 503 / 884): T-005 cooldown applies. */
+            val refused: Boolean = false,
+            val code: Int = 0,
+            val retryAfterSeconds: Long? = null
+        ) : DownloadOutcome()
+    }
+
+    /**
+     * One HTTP attempt for a list URL. Emits [ImportProgress.Downloading]
+     * every 256 KiB or 150 ms while copying to the temp file (T-010).
+     * Sends the conditional validators when known (T-033) and the
+     * override UA when given (T-032). Never throws: every failure is
+     * a [DownloadOutcome]. T-111: one diagnostics line at the end
+     * (code, length, encoding, time-to-first-byte, bytes/s, REDACTED
+     * url) — Log only, never ErrorReporter.
+     */
+    private suspend fun downloadOnce(
+        url: String,
+        etag: String?,
+        lastModified: String?,
+        uaOverride: String?,
+        onProgress: (ImportProgress) -> Unit
+    ): DownloadOutcome = withContext(Dispatchers.IO) {
+        val t0 = SystemClock.elapsedRealtime()
+        val reqBuilder = Request.Builder().url(url)
+        if (etag != null) reqBuilder.header("If-None-Match", etag)
+        if (lastModified != null) reqBuilder.header("If-Modified-Since", lastModified)
+        if (uaOverride != null) reqBuilder.header("User-Agent", uaOverride)
+        val req = reqBuilder.build()
+        // T-01 (Worker E): 4 s deadline on the headers hop. The
+        // call runs on IO and is cancelled on timeout (a blocking
+        // execute() alone would ignore withTimeout); the response
+        // body streams to the temp file afterwards, outside this
+        // deadline.
+        val call = http.newCall(req)
+        val firstResp = try {
+            withTimeout(RESPONSE_DEADLINE_MS) {
+                withContext(Dispatchers.IO) { call.execute() }
+            }
+        } catch (e: TimeoutCancellationException) {
+            call.cancel()
+            return@withContext DownloadOutcome.Failed(
+                "Échec du chargement : vérifiez votre connexion et réessayez"
+            )
+        }
+        try {
+            firstResp.use { resp ->
+                val ttfbMs = SystemClock.elapsedRealtime() - t0
+                val total = resp.header("Content-Length")?.toLongOrNull()
+                // T-033: the list did not change — success, no body.
+                if (resp.code == 304) {
+                    android.util.Log.d(
+                        "SourceImporter",
+                        "download 304 not-modified ttfb=${ttfbMs}ms url=${redactUrl(url)}"
+                    )
+                    return@withContext DownloadOutcome.NotModified
+                }
+                if (!resp.isSuccessful && resp.code != HTTP_884_ACCEPTED) {
+                    val snippet = serverErrorSnippet(readFirstChars(resp.body, 400))
+                    val msg = if (snippet.isEmpty()) "HTTP ${resp.code}"
+                    else "HTTP ${resp.code} — $snippet"
+                    val retryAfter = resp.header("Retry-After")?.toLongOrNull()
+                    val refused = resp.code == 429 || resp.code == 503
+                    android.util.Log.d(
+                        "SourceImporter",
+                        "download failed code=${resp.code} ttfb=${ttfbMs}ms url=${redactUrl(url)}"
+                    )
+                    return@withContext DownloadOutcome.Failed(
+                        msg, refused, resp.code, retryAfter
+                    )
+                }
+                val rawStream = resp.body?.byteStream()
+                if (rawStream == null) {
+                    return@withContext DownloadOutcome.Failed("Réponse vide du serveur")
+                }
+                val tmp = try {
+                    createImportTempFile()
+                } catch (e: Exception) {
+                    return@withContext DownloadOutcome.Failed(safeImportMessage(e))
+                }
+                try {
+                    var copied = 0L
+                    var lastEmitMs = SystemClock.elapsedRealtime()
+                    val buf = ByteArray(8192)
+                    rawStream.buffered().use { input ->
+                        tmp.outputStream().buffered().use { out ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                copied += n
+                                val now = SystemClock.elapsedRealtime()
+                                if (copied % (256 * 1024) < 8192 ||
+                                    now - lastEmitMs >= 150
+                                ) {
+                                    lastEmitMs = now
+                                    onProgress(ImportProgress.Downloading(copied, total))
+                                }
+                            }
+                        }
+                    }
+                    val totalMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1)
+                    val rate = copied * 1000 / totalMs
+                    android.util.Log.d(
+                        "SourceImporter",
+                        "download code=${resp.code} len=$copied " +
+                            "enc=${resp.header("Content-Encoding") ?: "-"} " +
+                            "ttfb=${ttfbMs}ms ${rate}B/s url=${redactUrl(url)}"
+                    )
+                    if (copied == 0L) {
+                        tmp.delete()
+                        return@withContext if (resp.code == HTTP_884_ACCEPTED) {
+                            DownloadOutcome.Empty884
+                        } else {
+                            DownloadOutcome.Failed("Réponse vide du serveur")
+                        }
+                    }
+                    // T-009: a cut-short list fails here, with a
+                    // clear message and no fast automatic retry.
+                    if (tailLooksCut(tmp)) {
+                        tmp.delete()
+                        return@withContext DownloadOutcome.Failed(
+                            "Liste incomplète : le téléchargement semble coupé — veuillez réessayer"
+                        )
+                    }
+                    val contentType = resp.header("Content-Type")
+                    val forceSingle = try {
+                        java.io.FileInputStream(tmp).buffered().use { buffered ->
+                            looksLikeRawStream(buffered, contentType)
+                        }
+                    } catch (_: Exception) {
+                        false
+                    }
+                    var httpFailure: Pair<Int, String>? = null
+                    if (resp.code == HTTP_884_ACCEPTED) {
+                        httpFailure = HTTP_884_ACCEPTED to
+                            peekSnippetFromFile(tmp, contentType)
+                    }
+                    DownloadOutcome.Ok(
+                        DownloadedList(
+                            tmp, contentType, forceSingle, httpFailure,
+                            resp.header("ETag"), resp.header("Last-Modified")
+                        )
+                    )
+                } catch (e: Throwable) {
+                    tmp.delete()
+                    throw e
+                }
+            }
+        } catch (e: Throwable) {
+            DownloadOutcome.Failed(safeImportMessage(e))
+        }
+    }
+
+    /**
+     * T-032 — light probe with the fallback browser UA: the first
+     * 1024 bytes of the list. True only when the server answers
+     * with a playlist (HTTP 200/206 + `#EXTM3U` or a playlist
+     * Content-Type). A failed probe means the browser UA does not
+     * help either — no full retry follows.
+     */
+    private suspend fun probeWithBrowserUa(url: String): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                val req = Request.Builder().url(url)
+                    .header("Range", "bytes=0-1023")
+                    .header("User-Agent", VlcUserAgent.FALLBACK_BROWSER_UA)
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) return@withContext false
+                    val ct = resp.header("Content-Type")?.lowercase().orEmpty()
+                    if ("mpegurl" in ct || "m3u" in ct) return@withContext true
+                    val body = resp.body ?: return@withContext false
+                    val bytes = body.byteStream().use { it.readNBytes(1024) }
+                    val head = String(bytes, Charsets.UTF_8)
+                    head.startsWith("#EXTM3U")
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+    /**
+     * T-113 — index drop for a first import: on a profile whose
+     * tables are empty, non-unique indexes on the catalog tables
+     * are dropped before the write phase (bulk inserts run
+     * without maintaining them) and recreated after the load,
+     * followed by ANALYZE. Best-effort: any failure returns an
+     * empty list and the import proceeds with its indexes.
+     * Returns the CREATE statements needed to restore them.
+     */
+    private fun dropImportIndexes(db: AppDatabase): List<String> {
+        val sqls = mutableListOf<String>()
+        try {
+            val conn = db.openHelper.writableDatabase
+            val cursor = conn.query(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index' " +
+                    "AND tbl_name IN ('channels','movies','series','episodes','packages') " +
+                    "AND sql IS NOT NULL"
+            )
+            cursor.use {
+                while (it.moveToNext()) {
+                    val name = it.getString(0) ?: continue
+                    val sql = it.getString(1) ?: continue
+                    if (sql.isBlank()) continue
+                    sqls += sql
+                    try {
+                        conn.execSQL("DROP INDEX IF EXISTS \"$name\"")
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return sqls
+    }
+
+    private fun restoreImportIndexes(db: AppDatabase, sqls: List<String>) {
+        if (sqls.isEmpty()) return
+        try {
+            val conn = db.openHelper.writableDatabase
+            for (sql in sqls) {
+                try {
+                    conn.execSQL(sql)
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                conn.execSQL("ANALYZE")
+            } catch (_: Exception) {
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     /**
      * Text reader for a playlist byte stream, encoding-aware (v1.0.3).
@@ -378,13 +752,9 @@ object SourceImporter {
      * is streamed to this temp file (never held in memory), then
      * the import reads the file twice — discovery, then load.
      * The file is deleted when the import ends, success or not.
+     * ([DownloadedList] itself lives with the download helpers
+     * above — it also carries the T-033 validators.)
      */
-    private data class DownloadedList(
-        val file: java.io.File,
-        val contentType: String?,
-        val forceSingleStream: Boolean,
-        val httpFailure: Pair<Int, String>?
-    )
 
     /**
      * Temp file for one download. `File.createTempFile` with no
@@ -393,6 +763,37 @@ object SourceImporter {
      * it. Falls back to /data/local/tmp when that fails.
      * The file name is random (never a URL or list name).
      */
+    /** T-100 — startup cleanup of interrupted downloads (IPVIO
+     *  cleanupStale pattern): import temp files (`zeno-tv-import-*`
+     *  `.m3u`) and `.part` / `.tmp` partials older than 2 days are
+     *  deleted from the cache dir. Never touches a complete file or
+     *  one in use: import temp files are random-named and only ever
+     *  written by a finished import, and anything younger than 2
+     *  days is left alone. Best-effort — never throws, never blocks
+     *  startup. Returns the number of files removed. */
+    fun cleanupStalePartials(cacheDir: java.io.File): Int {
+        val maxAgeMs = 2L * 24 * 60 * 60 * 1000
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        var removed = 0
+        try {
+            val files = cacheDir.listFiles() ?: return 0
+            for (f in files) {
+                try {
+                    if (!f.isFile) continue
+                    if (f.lastModified() > cutoff) continue
+                    val name = f.name
+                    val stalePartial = name.startsWith("zeno-tv-import-") ||
+                        name.endsWith(".part") || name.endsWith(".tmp")
+                    if (stalePartial && f.delete()) removed++
+                } catch (_: Exception) {
+                    // One bad entry never stops the sweep.
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return removed
+    }
+
     private fun createImportTempFile(): java.io.File {
         return try {
             java.io.File.createTempFile("zeno-tv-import-", ".m3u")
@@ -458,6 +859,16 @@ object SourceImporter {
      * ErrorReporter call anywhere on the import path, and none
      * must ever be added here.
      */
+    /**
+     * Download + import of a list URL. The download is one HTTP
+     * attempt ([downloadOnce]); on an empty 884 it gets ONE delayed
+     * last request 5 s later (T-006); on a 403 (or a still-empty
+     * 884) a light browser-UA probe may authorise one full retry
+     * with that UA for this import only (T-032). A host that just
+     * refused is not contacted at all (T-005). A 304 means the
+     * list did not change: success without parse / write / delete
+     * (T-033).
+     */
     suspend fun importM3uUrl(
         profileId: String, url: String, db: AppDatabase,
         onProgress: (ImportProgress) -> Unit
@@ -470,138 +881,109 @@ object SourceImporter {
         if (!requireProfileForImport(db, profileId, onProgress)) {
             return@withContext null
         }
-        val req = Request.Builder().url(url).build()
-        // The download runs first and alone; the import starts
-        // only after the response is closed.
-        val downloaded: DownloadedList? = try {
-            // T-01: 4 s deadline on the headers hop. The call runs
-            // on IO and is cancelled on timeout (a blocking
-            // execute() alone would ignore withTimeout); the
-            // response body streams to the temp file afterwards,
-            // outside this deadline.
-            val call = http.newCall(req)
-            val firstResp = try {
-                withTimeout(RESPONSE_DEADLINE_MS) {
-                    withContext(Dispatchers.IO) { call.execute() }
-                }
-            } catch (e: TimeoutCancellationException) {
-                call.cancel()
-                onProgress(
-                    ImportProgress.Failed(
-                        "Échec du chargement : vérifiez votre connexion et réessayez"
-                    )
+        val host = hostOf(url)
+        // T-005: a host in cooldown fails immediately — no
+        // connection is opened at all.
+        val cooledMs = hostCooldown.remainingMs(host)
+        if (cooledMs > 0) {
+            onProgress(
+                ImportProgress.Failed(
+                    "Le serveur a refusé la dernière demande — " +
+                        "réessayez dans ${cooledMs / 1000} s"
                 )
-                null
-            }
-            if (firstResp == null) {
-                null
-            } else firstResp.use { resp ->
-                if (!resp.isSuccessful && resp.code != HTTP_884_ACCEPTED) {
-                    val snippet = serverErrorSnippet(readFirstChars(resp.body, 400))
-                    val msg = if (snippet.isEmpty()) "HTTP ${resp.code}"
-                    else "HTTP ${resp.code} — $snippet"
-                    onProgress(ImportProgress.Failed(msg))
-                    null
-                } else {
-                    val rawStream = resp.body?.byteStream()
-                    if (rawStream == null) {
-                        onProgress(ImportProgress.Failed("Réponse vide du serveur"))
-                        null
-                    } else {
-                        val tmp = try {
-                            createImportTempFile()
-                        } catch (e: Exception) {
-                            onProgress(ImportProgress.Failed(safeImportMessage(e)))
-                            return@use null
-                        }
-                        try {
-                            // Streaming copy (8 KiB buffer): the
-                            // whole body is never in memory.
-                            rawStream.buffered().use { input ->
-                                tmp.outputStream().buffered().use { out ->
-                                    input.copyTo(out)
-                                }
-                            }
-                            // v1.0.4: an EMPTY body is a failure,
-                            // never a list — even on 884. The
-                            // provider server answers 884 with
-                            // 0 bytes most of the time; there is
-                            // nothing to parse, so accepting the
-                            // code must not produce a phantom
-                            // channel or an empty Live TV.
-                            if (tmp.length() == 0L) {
-                                tmp.delete()
-                                val msg = if (resp.code == HTTP_884_ACCEPTED) {
-                                    "Le serveur a refusé (HTTP 884) — réponse vide"
-                                } else {
-                                    "Réponse vide du serveur"
-                                }
-                                onProgress(ImportProgress.Failed(msg))
-                                null
-                            } else {
-                                val contentType = resp.header("Content-Type")
-                                // Raw-stream sniff on the FILE
-                                // bytes, before any text decoding:
-                                // a raw .ts stream is binary, not
-                                // playlist text. Runs on BOTH paths
-                                // — TS bytes / a video Content-Type
-                                // can only be a stream, never an
-                                // error page.
-                                val forceSingle = try {
-                                    java.io.FileInputStream(tmp).buffered().use { buffered ->
-                                        looksLikeRawStream(buffered, contentType)
-                                    }
-                                } catch (_: Exception) {
-                                    false
-                                }
-                                // 884 only: peek at the first chars
-                                // so that, if the body turns out not
-                                // to be a list, the failure message
-                                // can show the 884 code + the
-                                // server's own words (coach's order
-                                // 2026-11-30 11:25). 2xx answers
-                                // keep the plain «Liste vide /
-                                // illisible» messages.
-                                var httpFailure: Pair<Int, String>? = null
-                                if (resp.code == HTTP_884_ACCEPTED) {
-                                    httpFailure = HTTP_884_ACCEPTED to
-                                        peekSnippetFromFile(tmp, contentType)
-                                }
-                                DownloadedList(tmp, contentType, forceSingle, httpFailure)
-                            }
-                        } catch (e: Throwable) {
-                            tmp.delete()
-                            throw e
-                        }
-                    }
-                }
-            }
-        } catch (e: Throwable) {
-            // Throwable, not just Exception (v1.0.4): an Error
-            // during import must land on the Failed path too —
-            // never escape as an uncaught error that kills the
-            // process and strands the user on an empty Live TV.
-            onProgress(ImportProgress.Failed(safeImportMessage(e)))
-            null
-        }
-        if (downloaded == null) {
-            // Failed already emitted. A profile created for this
-            // import that never saved anything is an orphan —
-            // remove it (R-00B) instead of leaving an empty list.
+            )
             deleteOrphanProfile(db, profileId)
             return@withContext null
         }
-        try {
-            importReader(
-                profileId, url,
-                { playlistReader(java.io.FileInputStream(downloaded.file), downloaded.contentType) },
-                db, onProgress, downloaded.httpFailure, downloaded.forceSingleStream
+        val profile = db.profileDao().byId(profileId)
+        var outcome = downloadOnce(
+            url, profile?.etag, profile?.lastModified, null, onProgress
+        )
+        // T-006: an empty 884 gets one delayed last request, 5 s
+        // later — a single last chance, not a fast retry loop.
+        if (outcome is DownloadOutcome.Empty884) {
+            kotlinx.coroutines.delay(5_000)
+            outcome = downloadOnce(
+                url, profile?.etag, profile?.lastModified, null, onProgress
             )
-        } catch (e: Throwable) {
-            onProgress(ImportProgress.Failed(safeImportMessage(e)))
-            null
-        } finally {
-            downloaded.file.delete()
+        }
+        // T-032: a 403 (or a still-empty 884) smells like UA
+        // filtering. Probe 1 KiB with the fallback browser UA;
+        // only when the probe succeeds is the full download
+        // retried with that UA, for this import only. The default
+        // UA stays VLC everywhere else.
+        if ((outcome is DownloadOutcome.Failed && outcome.code == 403) ||
+            outcome is DownloadOutcome.Empty884
+        ) {
+            if (probeWithBrowserUa(url)) {
+                outcome = downloadOnce(
+                    url, profile?.etag, profile?.lastModified,
+                    VlcUserAgent.FALLBACK_BROWSER_UA, onProgress
+                )
+            }
+        }
+        when (outcome) {
+            is DownloadOutcome.NotModified -> {
+                // T-033: the list did not change — success with
+                // the stored counts, without parse / write /
+                // delete. lastImportAt is refreshed via setCounts.
+                val p = db.profileDao().byId(profileId)
+                val counts = SourceCounts(
+                    p?.channelsCount ?: 0, p?.filmsCount ?: 0,
+                    p?.seriesCount ?: 0, p?.packagesCount ?: 0
+                )
+                if (p != null) {
+                    db.profileDao().setCounts(
+                        profileId, counts.packages, counts.channels,
+                        counts.films, counts.series
+                    )
+                }
+                onProgress(
+                    ImportProgress.Done(
+                        counts, counts, 0,
+                        exactMatch = true, notModified = true
+                    )
+                )
+                ImportResult(profileId, counts, counts, 0)
+            }
+            is DownloadOutcome.Ok -> {
+                hostCooldown.clear(host)
+                val downloaded = outcome.downloaded
+                try {
+                    importReader(
+                        profileId, url,
+                        { java.io.FileInputStream(downloaded.file) },
+                        downloaded.contentType, db, onProgress,
+                        downloaded.httpFailure, downloaded.forceSingleStream,
+                        downloaded.etag, downloaded.lastModified
+                    )
+                } catch (e: Throwable) {
+                    onProgress(ImportProgress.Failed(safeImportMessage(e)))
+                    null
+                } finally {
+                    downloaded.file.delete()
+                }
+            }
+            is DownloadOutcome.Failed -> {
+                // T-005: a refusal cools the host (30 s, doubling
+                // to 10 min; Retry-After wins when present).
+                if (outcome.refused) {
+                    hostCooldown.recordRefusal(host, outcome.retryAfterSeconds)
+                }
+                onProgress(ImportProgress.Failed(outcome.message))
+                deleteOrphanProfile(db, profileId)
+                null
+            }
+            is DownloadOutcome.Empty884 -> {
+                hostCooldown.recordRefusal(host)
+                onProgress(
+                    ImportProgress.Failed(
+                        "Le serveur a refusé (HTTP 884) — réponse vide"
+                    )
+                )
+                deleteOrphanProfile(db, profileId)
+                null
+            }
         }
     }
 
@@ -630,16 +1012,16 @@ object SourceImporter {
         // never copied to a temp file and never held in memory.
         // The first open also proves the file is readable before
         // the import starts.
-        val openReader: () -> BufferedReader = {
+        val openStream: () -> java.io.InputStream = {
             if (uri.scheme == "file") {
-                playlistReader(java.io.FileInputStream(java.io.File(uri.path ?: "")), null)
+                java.io.FileInputStream(java.io.File(uri.path ?: ""))
             } else {
-                context.contentResolver.openInputStream(uri)?.let { playlistReader(it, null) }
+                context.contentResolver.openInputStream(uri)
                     ?: throw java.io.IOException("open failed")
             }
         }
         try {
-            openReader().close()
+            openStream().close()
         } catch (e: Exception) {
             android.util.Log.e("SourceImporter", "local import read failed: ${e.javaClass.simpleName}")
             onProgress(ImportProgress.Failed("Impossible de lire le fichier"))
@@ -647,7 +1029,7 @@ object SourceImporter {
             return@withContext null
         }
         try {
-            importReader(profileId, uri.toString(), openReader, db, onProgress)
+            importReader(profileId, uri.toString(), openStream, null, db, onProgress)
         } catch (e: Throwable) {
             // Parse / load failures must land on the Failed path
             // (back to the add-list screen with a short message),
@@ -703,13 +1085,24 @@ object SourceImporter {
     }
 
     private suspend fun importReader(
-        profileId: String, sourceRef: String, openReader: () -> BufferedReader,
-        db: AppDatabase, onProgress: (ImportProgress) -> Unit,
+        profileId: String, sourceRef: String, openStream: () -> java.io.InputStream,
+        contentType: String?, db: AppDatabase, onProgress: (ImportProgress) -> Unit,
         httpFailure: Pair<Int, String>? = null,
-        forceSingleStream: Boolean = false
+        forceSingleStream: Boolean = false,
+        /** T-033: validators of the response that produced this import. */
+        newEtag: String? = null,
+        newLastModified: String? = null
     ): ImportResult? {
         // Never import into the void (see [requireProfileForImport]).
         if (!requireProfileForImport(db, profileId, onProgress)) return null
+        // T-010: bytes read across the two passes (discovery +
+        // load), counted at the stream. Reset per pass so the
+        // progress bar shows this pass's bytes, not both.
+        val bytesRead = AtomicLong(0L)
+        fun openCountedReader(): BufferedReader {
+            bytesRead.set(0L)
+            return playlistReader(CountingInputStream(openStream(), bytesRead), contentType)
+        }
         // Phase 1 — DISCOVERY (streaming): the whole list is
         // counted exactly, keeping nothing but the counts.
         // Content decides the type (v1.0.3): `#EXTM3U` first →
@@ -723,14 +1116,15 @@ object SourceImporter {
             val discovered = SourceCounts(channels = 1, films = 0, series = 0, packages = 1)
             onProgress(ImportProgress.Discovered(discovered, 0))
             return runStreamingLoad(
-                profileId, db, onProgress, null, single, discovered, 0, 1
+                profileId, db, onProgress, null, single, discovered, 0, 1,
+                newEtag, newLastModified
             )
         }
         val discovery: M3uParser.Discovery
         try {
-            discovery = openReader().use { reader ->
+            discovery = openCountedReader().use { reader ->
                 M3uParser.discover(reader) { scanned ->
-                    onProgress(ImportProgress.Discovering(scanned))
+                    onProgress(ImportProgress.Discovering(scanned, bytesRead.get()))
                 }
             }
         } catch (e: Throwable) {
@@ -744,7 +1138,8 @@ object SourceImporter {
             onProgress(ImportProgress.Discovered(discovered, discovery.malformed))
             return runStreamingLoad(
                 profileId, db, onProgress, null, single,
-                discovered, discovery.malformed, 1
+                discovered, discovery.malformed, 1,
+                newEtag, newLastModified
             )
         }
         if (discovery.totalEntries == 0) {
@@ -775,9 +1170,10 @@ object SourceImporter {
         )
         onProgress(ImportProgress.Discovered(discovered, discovery.malformed))
         return runStreamingLoad(
-            profileId, db, onProgress, openReader, null,
-            discovered, discovery.malformed, discovery.totalEntries
-        )
+            profileId, db, onProgress, ::openCountedReader, null,
+            discovered, discovery.malformed, discovery.totalEntries,
+            newEtag, newLastModified
+        ) { bytesRead.get() }
     }
 
     /**
@@ -796,14 +1192,20 @@ object SourceImporter {
     private suspend fun runStreamingLoad(
         profileId: String, db: AppDatabase, onProgress: (ImportProgress) -> Unit,
         openReader: (() -> BufferedReader)?, singleEntry: M3uParser.M3uEntry?,
-        discovered: SourceCounts, malformed: Int, totalEntries: Int
+        discovered: SourceCounts, malformed: Int, totalEntries: Int,
+        /** T-033: validators to store on success (null = none sent). */
+        newEtag: String? = null,
+        newLastModified: String? = null,
+        /** T-010: bytes read in the current pass (null = unknown). */
+        byteCounter: (() -> Long)? = null
     ): ImportResult? {
         val outcome: LoadOutcome
         try {
             outcome = db.withTransaction {
                 loadStreaming(
                     db, profileId, openReader, singleEntry,
-                    discovered, totalEntries, malformed, onProgress
+                    discovered, totalEntries, malformed, onProgress,
+                    newEtag, newLastModified, byteCounter
                 )
             }
         } catch (e: Throwable) {
@@ -858,7 +1260,12 @@ object SourceImporter {
             deleteOrphanProfile(db, profileId)
             return null
         }
-        onProgress(ImportProgress.Done(discovered, loaded, malformed, exactMatch, pruneSkipped))
+        onProgress(
+            ImportProgress.Done(
+                discovered, loaded, malformed, exactMatch,
+                pruneSkipped = pruneSkipped
+            )
+        )
         return ImportResult(profileId, discovered, loaded, malformed, pruneSkipped)
     }
 
@@ -1061,12 +1468,23 @@ object SourceImporter {
         db: AppDatabase, profileId: String,
         openReader: (() -> BufferedReader)?, singleEntry: M3uParser.M3uEntry?,
         discovered: SourceCounts, totalEntries: Int, malformed: Int,
-        onProgress: (ImportProgress) -> Unit
+        onProgress: (ImportProgress) -> Unit,
+        newEtag: String? = null,
+        newLastModified: String? = null,
+        byteCounter: (() -> Long)? = null
     ): LoadOutcome {
         val catalog = db.catalogDao()
         val profiles = db.profileDao()
         val favorites = db.favoriteDao()
         val history = db.historyDao()
+
+        // T-012 generational switch: every row this import writes
+        // is stamped with a new generation; the profile stores it
+        // on success. A row is stale exactly when its generation
+        // is older — equivalent by construction to the kept-set
+        // sweep (every written row is stamped), but the decision
+        // no longer needs the kept sets at all.
+        val newGen = (profiles.byId(profileId)?.syncGen ?: 0L) + 1
 
         // ---- existing packages (small: bounded by package count) ----
         val existingPkgs = catalog.packagesByProfile(profileId)
@@ -1099,6 +1517,11 @@ object SourceImporter {
         // (never accumulated across the whole import).
         val pkgBatch = mutableListOf<PackageEntity>()
         val keptPackageIds = existingPkgs.filter { it.userCreated }.map { it.id }.toMutableSet()
+        // T-012: packages seen in this import are stamped with the
+        // new generation (once per package per import) so the
+        // generational sweep keeps them.
+        val existingPkgIds = existingPkgs.map { it.id }.toSet()
+        val stampedPackages = mutableSetOf<String>()
         var pkgOriginIndex = 0
         val pkgOrigin = mutableMapOf<Pair<String, String>, Int>()
         for (pkg in existingPkgs) {
@@ -1112,6 +1535,11 @@ object SourceImporter {
             val key = kind.name to group
             pkgByKey[key]?.let {
                 keptPackageIds += it.id
+                // T-012: stamp a pre-existing package seen in this
+                // import (once per package per import).
+                if (it.id in existingPkgIds && stampedPackages.add(it.id)) {
+                    pkgBatch += it.copy(syncGen = newGen)
+                }
                 return it
             }
             val sort = (maxPkgSort[kind.name] ?: -1) + 1
@@ -1121,7 +1549,8 @@ object SourceImporter {
                 profileId = profileId, sourcePackageId = group, name = group,
                 kind = kind.name,
                 hidden = !Prefs.newPackagesVisible,
-                sortOrder = sort, originSortOrder = pkgOriginIndex
+                sortOrder = sort, originSortOrder = pkgOriginIndex,
+                syncGen = newGen
             )
             pkgOriginIndex++
             pkgByKey[key] = pkg
@@ -1211,7 +1640,9 @@ object SourceImporter {
 
         fun emitLoading() {
             touchProgress()
-            onProgress(ImportProgress.Loading(processed, totalEntries))
+            onProgress(
+                ImportProgress.Loading(processed, totalEntries, byteCounter?.invoke() ?: 0L)
+            )
         }
 
         /** Feeds every entry of the source to [consume], once. */
@@ -1262,14 +1693,15 @@ object SourceImporter {
                     sourceUrl = e.url, title = base, posterUrl = e.logo,
                     packageId = if (moved) pkg.id else old.packageId,
                     sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
-                    originSortOrder = origin, originPackageId = pkg.id
+                    originSortOrder = origin, originPackageId = pkg.id,
+                    syncGen = newGen
                 )
             } else {
                 row = SeriesEntity(
                     id = UUID.randomUUID().toString(), profileId = profileId, packageId = pkg.id,
                     sourceUrl = e.url, title = base, posterUrl = e.logo,
                     sortOrder = nextSort(pkg.id), originSortOrder = origin,
-                    originPackageId = pkg.id
+                    originPackageId = pkg.id, syncGen = newGen
                 )
                 keptSeriesIds += row.id
             }
@@ -1332,7 +1764,10 @@ object SourceImporter {
                                 packageId = if (moved) pkg.id else old.packageId,
                                 sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
                                 originSortOrder = origin, originPackageId = pkg.id,
-                                headersJson = M3uParser.encodeHeaders(e.headers)
+                                headersJson = M3uParser.encodeHeaders(e.headers),
+                                manifestHeadersJson = M3uParser.encodeHeaders(e.manifestHeaders),
+                                manifestType = e.manifestType,
+                                syncGen = newGen
                             )
                         } else {
                             channelBatch += ChannelEntity(
@@ -1342,7 +1777,10 @@ object SourceImporter {
                                 channelNumber = channelNumber,
                                 sortOrder = nextSort(pkg.id), originSortOrder = origin,
                                 originPackageId = pkg.id,
-                                headersJson = M3uParser.encodeHeaders(e.headers)
+                                headersJson = M3uParser.encodeHeaders(e.headers),
+                                manifestHeadersJson = M3uParser.encodeHeaders(e.manifestHeaders),
+                                manifestType = e.manifestType,
+                                syncGen = newGen
                             ).also { keptChannelIds += it.id }
                         }
                         processed++
@@ -1363,7 +1801,10 @@ object SourceImporter {
                                 packageId = if (moved) pkg.id else old.packageId,
                                 sortOrder = if (moved) nextSort(pkg.id) else old.sortOrder,
                                 originSortOrder = origin, originPackageId = pkg.id,
-                                headersJson = M3uParser.encodeHeaders(e.headers)
+                                headersJson = M3uParser.encodeHeaders(e.headers),
+                                manifestHeadersJson = M3uParser.encodeHeaders(e.manifestHeaders),
+                                manifestType = e.manifestType,
+                                syncGen = newGen
                             )
                         } else {
                             movieBatch += MovieEntity(
@@ -1372,7 +1813,10 @@ object SourceImporter {
                                 sourceUrl = e.url, title = e.title, posterUrl = e.logo,
                                 sortOrder = nextSort(pkg.id), originSortOrder = origin,
                                 originPackageId = pkg.id,
-                                headersJson = M3uParser.encodeHeaders(e.headers)
+                                headersJson = M3uParser.encodeHeaders(e.headers),
+                                manifestHeadersJson = M3uParser.encodeHeaders(e.manifestHeaders),
+                                manifestType = e.manifestType,
+                                syncGen = newGen
                             ).also { keptMovieIds += it.id }
                         }
                         processed++
@@ -1423,14 +1867,20 @@ object SourceImporter {
                     keptEpisodeIds += oldEp.id
                     episodeBatch += oldEp.copy(
                         title = e.title, sourceUrl = e.url, thumbUrl = e.logo,
-                        headersJson = M3uParser.encodeHeaders(e.headers)
+                        headersJson = M3uParser.encodeHeaders(e.headers),
+                        manifestHeadersJson = M3uParser.encodeHeaders(e.manifestHeaders),
+                        manifestType = e.manifestType,
+                        syncGen = newGen
                     )
                 } else {
                     episodeBatch += EpisodeEntity(
                         id = UUID.randomUUID().toString(), seriesId = seriesId,
                         seasonNumber = season, episodeNumber = episodeNo,
                         title = e.title, sourceUrl = e.url, thumbUrl = e.logo,
-                        headersJson = M3uParser.encodeHeaders(e.headers)
+                        headersJson = M3uParser.encodeHeaders(e.headers),
+                        manifestHeadersJson = M3uParser.encodeHeaders(e.manifestHeaders),
+                        manifestType = e.manifestType,
+                        syncGen = newGen
                     ).also { keptEpisodeIds += it.id }
                 }
                 processed++
@@ -1440,34 +1890,43 @@ object SourceImporter {
         }
 
         /**
-         * Id-only page scan (stale sweep): no entity is ever
-         * materialised. Keyset pagination (v1.0.6): the old
-         * OFFSET pages re-scanned from the start on every page —
-         * O(n²), ~19 s on a 150 000-row library in simulation
-         * (and far worse on a slow phone) — while the Saving
-         * phase showed nothing. Resuming after the last id seen
-         * keeps the sweep linear; kept ∪ stale is still exactly
-         * every row of this profile (ids are unique, nothing is
-         * inserted during the sweep — it runs inside the import
-         * transaction). The sweep itself refreshes the heartbeat
-         * and honours the stall deadline per page.
+         * T-012 — generational stale sweep: id+generation pages,
+         * no entity materialised. A row is stale exactly when its
+         * generation is older than this import's (every row this
+         * import wrote is stamped [newGen]). Keyset pagination
+         * (v1.0.6) keeps the sweep linear; kept ∪ stale is still
+         * exactly every row of this profile (ids are unique,
+         * nothing is inserted during the sweep — it runs inside
+         * the import transaction). The sweep refreshes the
+         * heartbeat and honours the stall deadline per page.
          */
-        suspend fun staleIds(
-            pageAfter: suspend (limit: Int, afterId: String) -> List<String>,
-            kept: Set<String>
+        suspend fun staleIdsByGen(
+            pageAfter: suspend (limit: Int, afterId: String) -> List<IdGen>,
+            gen: Long
         ): List<String> {
             val stale = mutableListOf<String>()
             var afterId = ""
             while (true) {
                 checkStall()
-                val ids = pageAfter(ID_PAGE, afterId)
-                if (ids.isEmpty()) break
-                for (id in ids) if (id !in kept) stale += id
+                val rows = pageAfter(ID_PAGE, afterId)
+                if (rows.isEmpty()) break
+                for (row in rows) if (row.syncGen < gen) stale += row.id
                 touchProgress()
-                if (ids.size < ID_PAGE) break
-                afterId = ids.last()
+                if (rows.size < ID_PAGE) break
+                afterId = rows.last().id
             }
             return stale
+        }
+
+        // T-113: first import of a big list — drop the non-unique
+        // catalog indexes for the write phase (bulk inserts run
+        // without maintaining them); restored after the load,
+        // followed by ANALYZE. DDL is transactional in SQLite,
+        // so a rollback restores the indexes by itself.
+        val indexRestoreSqls = if (existingPkgs.isEmpty() && totalEntries >= 1000) {
+            dropImportIndexes(db)
+        } else {
+            emptyList()
         }
 
         // ---- pass 2a: channels + films + series rows, streamed ----
@@ -1477,6 +1936,11 @@ object SourceImporter {
         // being done, so Loading shows it. The FINAL counts shown
         // (Done / toast) are the GROUPED ones: series count as one
         // series row each, not as episode entries.
+        // T-098: catalogue fingerprint — xor + sum over the entry
+        // URLs of this import (stable across profiles for the same
+        // list: ids are UUIDs, URLs are not).
+        var fpXor = 0L
+        var fpSum = 0L
         val pending2a = ArrayList<M3uParser.M3uEntry>(LOAD_BATCH)
         suspend fun flushPending2a() {
             if (pending2a.isEmpty()) return
@@ -1484,6 +1948,9 @@ object SourceImporter {
             pending2a.clear()
         }
         feedEntries { e ->
+            val h = e.url.hashCode().toLong()
+            fpXor = fpXor xor h
+            fpSum += h
             pending2a += e
             if (pending2a.size >= LOAD_BATCH) flushPending2a()
         }
@@ -1524,17 +1991,17 @@ object SourceImporter {
         //
         // Progress is emitted during the whole write (Saving,
         // then Verifying), so the bar never stands still at 100%.
-        val staleChannelIds = staleIds(
-            { l, a -> catalog.channelIdsByProfileAfter(profileId, l, a) }, keptChannelIds
+        val staleChannelIds = staleIdsByGen(
+            { l, a -> catalog.channelIdGenByProfileAfter(profileId, l, a) }, newGen
         )
-        val staleMovieIds = staleIds(
-            { l, a -> catalog.movieIdsByProfileAfter(profileId, l, a) }, keptMovieIds
+        val staleMovieIds = staleIdsByGen(
+            { l, a -> catalog.movieIdGenByProfileAfter(profileId, l, a) }, newGen
         )
-        val staleSeriesIds = staleIds(
-            { l, a -> catalog.seriesIdsByProfileAfter(profileId, l, a) }, keptSeriesIds
+        val staleSeriesIds = staleIdsByGen(
+            { l, a -> catalog.seriesIdGenByProfileAfter(profileId, l, a) }, newGen
         )
-        val staleEpisodeIds = staleIds(
-            { l, a -> catalog.episodeIdsByProfileAfter(profileId, l, a) }, keptEpisodeIds
+        val staleEpisodeIds = staleIdsByGen(
+            { l, a -> catalog.episodeIdGenByProfileAfter(profileId, l, a) }, newGen
         )
         // Provider packages this profile lost, per kind.
         // T5 — per-kind prune gates (Worker E): a kind is pruned
@@ -1596,7 +2063,13 @@ object SourceImporter {
             !pkg.userCreated && pkg.id in keptPackageIds &&
                 (pkgOrigin[pkg.kind to pkg.sourcePackageId] ?: pkg.originSortOrder) != pkg.originSortOrder
         }.map { pkg ->
-            pkg.copy(originSortOrder = pkgOrigin[pkg.kind to pkg.sourcePackageId] ?: pkg.originSortOrder)
+            // T-012: a refreshed package is stamped too — this
+            // upsert must not overwrite the generation stamped
+            // during the passes with the row's old value.
+            pkg.copy(
+                originSortOrder = pkgOrigin[pkg.kind to pkg.sourcePackageId] ?: pkg.originSortOrder,
+                syncGen = newGen
+            )
         }
 
         fun chunks(n: Int): Int = (n + BATCH - 1) / BATCH
@@ -1678,8 +2151,22 @@ object SourceImporter {
                 "counts mismatch: discovered=$discovered loaded=$loaded"
             )
         }
+        // T-113: restore the indexes dropped for the write phase.
+        restoreImportIndexes(db, indexRestoreSqls)
         profiles.setCounts(
             profileId, loaded.packages, loaded.channels, loaded.films, loaded.series
+        )
+        // T-012: the profile stores the generation of this import.
+        profiles.setSyncGen(profileId, newGen)
+        // T-033: remember the conditional validators of this import.
+        if (newEtag != null || newLastModified != null) {
+            profiles.setEtag(profileId, newEtag, newLastModified)
+        }
+        // T-098: catalogue fingerprint — row counts + xor + sum over
+        // the entry URLs (stable across profiles for the same list).
+        profiles.setCatalogFingerprint(
+            profileId,
+            "c${loaded.channels}:f${loaded.films}:s${loaded.series}:x$fpXor:s$fpSum"
         )
         return LoadOutcome(loaded, pruneSkipped)
     }

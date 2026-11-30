@@ -23,9 +23,11 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.zenotv.app.R
 import com.zenotv.app.ZenoTvApp
+import com.zenotv.app.data.AppDatabase
 import com.zenotv.app.data.LibraryItemEntity
 import com.zenotv.app.data.PackageKind
 import com.zenotv.app.data.PlaylistSourceEntity
+import com.zenotv.app.data.SearchHistoryEntity
 import com.zenotv.app.player.EngineRouter
 import com.zenotv.app.player.EngineState
 import com.zenotv.app.player.PlayerController
@@ -626,6 +628,27 @@ class LiveTvActivity : FullScreenActivity() {
     }
 
     private fun selectChannel(item: LibraryItemEntity, position: Int = -1) {
+        // T-134: a tap on a search result records the query in the
+        // search history (one row per query, newest first, cap 50).
+        // Recorded on selection, not per keystroke — keystrokes
+        // would flood the table with prefixes ("b", "be", "bei").
+        // The history dropdown (re-run + clear) is a UI addition
+        // and waits for a coach decision; the data is here.
+        if (searchMode) {
+            val q = findViewById<EditText>(R.id.searchChannels).text.toString().trim()
+            if (q.isNotEmpty()) {
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            AppDatabase.get(this@LiveTvActivity)
+                                .searchHistoryDao()
+                                .upsert(SearchHistoryEntity(query = q))
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+        }
         if (item.id != selectedChannel?.id) {
             UiSession.previousChannelId = selectedChannel?.id ?: UiSession.previousChannelId
             UiSession.currentChannelId = item.id

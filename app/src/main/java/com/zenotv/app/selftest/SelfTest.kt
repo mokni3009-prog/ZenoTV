@@ -1466,7 +1466,8 @@ object SelfTest {
             ): StabilityCoordinator.Action {
                 val a = c.onSignal(
                     StabilityCoordinator.Signal.EngineError(
-                        error, "x", httpStatus, retryAfterSec
+                        error, "x", httpStatus = httpStatus,
+                        retryAfterSec = retryAfterSec
                     )
                 )
                 return a
@@ -1476,7 +1477,7 @@ object SelfTest {
             // after the deadline gives up with displayKey
             // tune_timeout instead of retrying forever.
             var now = 1_000L
-            val tune = StabilityCoordinator(clock = { now })
+            val tune = StabilityCoordinator(nowMs = { now })
             tune.start(live, EngineId.EXO)
             now = 1_000L + StabilityCoordinator.TUNE_BUDGET_MS + 1L
             val expired = err(tune)
@@ -1581,7 +1582,7 @@ object SelfTest {
             // healthy clock starts at 1 000: markHealthy treats
             // 0 as "never marked".)
             var healthyNow = 1_000L
-            val healthy = StabilityCoordinator(clock = { healthyNow })
+            val healthy = StabilityCoordinator(nowMs = { healthyNow })
             healthy.start(live, EngineId.EXO)
             repeat(3) {
                 val a = err(healthy)
@@ -1602,7 +1603,7 @@ object SelfTest {
             // error an hour later retries instead of giving up
             // with "tune_timeout".
             var lateNow = 1_000L
-            val late = StabilityCoordinator(clock = { lateNow })
+            val late = StabilityCoordinator(nowMs = { lateNow })
             late.start(live, EngineId.EXO)
             late.reportSuccess()
             lateNow = 3_600_000L

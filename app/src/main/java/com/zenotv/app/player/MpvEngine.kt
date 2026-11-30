@@ -6,9 +6,11 @@ import kotlinx.coroutines.Job
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceView
+import com.zenotv.app.Prefs
 import com.zenotv.app.VlcUserAgent
 import com.zenotv.app.feature.AudioFxManager
 import `is`.xyz.mpv.MPVLib
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -94,6 +96,28 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
     private var eofReached = false
     private var lastPositionMs = 0L
     private var durationMsCache = 0L
+    /** T-016: the ladder step set by the controller before
+     *  prepare — consumed once, there. */
+    private var ladderStep: MpvStartLadder.Step? = null
+    /** T-027: the explicitly selected primary subtitle ("s:<id>")
+     *  — the dual-subtitle pick avoids it. Null = auto/none. */
+    private var primarySubId: String? = null
+
+    // T-016 — the controller drives the mpv start-failure ladder;
+    // the engine only applies the step's options at prepare.
+    override fun setMpvLadderStep(step: MpvStartLadder.Step) {
+        ladderStep = step
+    }
+
+    // T-126 — the current video frame rate (mpv's
+    // video-params/avg-frame-rate), or -1 when unknown.
+    override fun videoFrameRate(): Float {
+        if (!created) return -1f
+        val fps = runCatching {
+            MPVLib.getPropertyDouble("video-params/avg-frame-rate")
+        }.getOrNull() ?: return -1f
+        return if (fps > 0) fps.toFloat() else -1f
+    }
     // The position loop's Job (v1.0.4): the old flag was never reset
     // and the loop's scope was never cancelled, so the loop ran
     // forever — even after release().
@@ -298,7 +322,25 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
         }
         lastAudioTracks = audio
         lastSubtitleTracks = subs
+        applyDualSubtitles()
         _events.tryEmit(EngineEvent.TracksChanged(audio, subs, hasVideo))
+    }
+
+    /** T-027 — dual subtitles (mpv only): when the setting is on
+     *  and a primary subtitle was explicitly selected, the first
+     *  OTHER subtitle track becomes the secondary (secondary-sid).
+     *  No UI picks the second track yet — this is wiring only. */
+    private fun applyDualSubtitles() {
+        if (!created) return
+        val secondary = if (Prefs.dualSubtitles && primarySubId != null) {
+            lastSubtitleTracks.firstOrNull { it.id != primarySubId }
+                ?.id?.substringAfter("s:")
+        } else {
+            null
+        }
+        runCatching {
+            MPVLib.setPropertyString("secondary-sid", secondary ?: "no")
+        }
     }
 
     private fun applyPendingSpeedVolume() {
@@ -319,6 +361,11 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
         lastPositionMs = 0L
         // Live resumes at the live edge, never at a stored position.
         pendingStartMs = if (source.isLive) 0L else startPositionMs.coerceAtLeast(0L)
+        // T-027: a new item clears the primary-subtitle choice.
+        // (The T-016 ladder step is NOT cleared here — the
+        // controller sets it before prepare() and it is consumed
+        // once, below, at the option block.)
+        primarySubId = null
         // Crash guard (preview crash 2026-11-30): never initialise
         // libmpv for an unplayable URI — report it, do not throw.
         if (!EngineRouter.isPlayable(source)) {
@@ -337,14 +384,27 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
         }
         try {
             MPVLib.create(context.applicationContext)
+            // T-016: consume the ladder step set by the controller
+            // before prepare — it applies to this prepare only.
+            // FORMAT_SWAP (the URI was already swapped by the
+            // controller) and SAME_REQUEST_RETRY change nothing
+            // at this level.
+            val step = ladderStep
+            ladderStep = null
             // --- Video: highest quality, hardware first (§15) ---
             MPVLib.setOptionString("vo", "gpu")
             if (policy.preferHardwareDecoding) {
                 MPVLib.setOptionString("profile", "gpu-hq")
-                MPVLib.setOptionString("hwdec", "mediacodec-copy")
-            } else {
-                MPVLib.setOptionString("hwdec", "no")
             }
+            // T-016: the decoder-rescue steps override the policy
+            // hwdec (mediacodec-copy, then no) — the default stays
+            // mediacodec-copy / no by policy.
+            val hwdec = when (step) {
+                MpvStartLadder.Step.DECODER_RESCUE_MEDIACODEC_COPY -> "mediacodec-copy"
+                MpvStartLadder.Step.DECODER_RESCUE_NO_HWDEC -> "no"
+                else -> if (policy.preferHardwareDecoding) "mediacodec-copy" else "no"
+            }
+            MPVLib.setOptionString("hwdec", hwdec)
             MPVLib.setOptionString("tone-mapping", "mobius")
             MPVLib.setOptionString("hdr-compute-peak", "yes")
             // No "economy" setting anywhere: no resolution reduction,
@@ -358,7 +418,14 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
             // http-header-fields (no duplication).
             val channelUa = source.headers.entries
                 .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-            MPVLib.setOptionString("user-agent", channelUa ?: VlcUserAgent.value)
+            // T-016 ALTERNATE_UA: the fallback browser UA wins
+            // over the default VLC UA, never over the channel's own.
+            val defaultUa = if (step == MpvStartLadder.Step.ALTERNATE_UA) {
+                VlcUserAgent.FALLBACK_BROWSER_UA
+            } else {
+                VlcUserAgent.value
+            }
+            MPVLib.setOptionString("user-agent", channelUa ?: defaultUa)
             val referer = source.headers.entries
                 .firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
             if (referer != null) MPVLib.setOptionString("referrer", referer)
@@ -399,21 +466,80 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
                 "cache-pause-wait",
                 (bufferProfile.forPlaybackMs / 1000).coerceIn(1, 10).toString()
             )
-            // T-23: reconnect inside the demuxer on a stalled
-            // stream (stream-lavf-o) + a network timeout that
-            // follows the item kind (10 s live / 60 s film).
-            // A TS stream is detected from the URL so the
-            // reconnect parameters apply to it.
+            // T-080 (completed v1.0.7; Worker F's T-23 had only
+            // delay_max=5, no on_http_error / at_eof / max_retries):
+            // FFmpeg reconnect inside the demuxer (stream-lavf-o),
+            // VOD/film ONLY. Live never gets it (T-055/T-056): the
+            // app-level reconnect owns live recovery, and FFmpeg
+            // auto-reconnect would fight the engine ladder — and
+            // for HLS live, reconnect_streamed replays the same
+            // playlist for ever (OwnTV pattern: streamed OFF for
+            // HLS live). A TS stream is detected from the URL so
+            // the TS extras apply to it. Option names are the full
+            // FFmpeg names (OwnTV STREAM_RECONNECT_OPTIONS); the
+            // master table writes them shorthand (delay_max,
+            // on_http_error, at_eof, max_retries).
             val isTs = source.uri.lowercase().split("?")[0].endsWith(".ts")
-            if (isTs) {
-                MPVLib.setOptionString(
-                    "stream-lavf-o",
-                    "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5"
-                )
+            if (!source.isLive) {
+                val reconnectOpts = if (isTs) {
+                    "reconnect=1,reconnect_streamed=1,reconnect_delay_max=8," +
+                        "reconnect_on_http_error=5xx,458,reconnect_at_eof=1," +
+                        "reconnect_max_retries=3"
+                } else {
+                    "reconnect=1,reconnect_streamed=1,reconnect_delay_max=8," +
+                        "reconnect_on_http_error=5xx"
+                }
+                MPVLib.setOptionString("stream-lavf-o", reconnectOpts)
             }
             MPVLib.setOptionString(
                 "network-timeout", if (source.isLive) "10" else "60"
             )
+            // T-016 TOLERANT_DEMUX: one tolerant demux probe — a
+            // bigger probe window and analysis window for a stream
+            // whose container the default probe misreads.
+            if (step == MpvStartLadder.Step.TOLERANT_DEMUX) {
+                MPVLib.setOptionString("demuxer-lavf-probesize", "5000000")
+                MPVLib.setOptionString("demuxer-lavf-analyzeduration", "10")
+            }
+            // T-089 — extra safe mpv options (PRAHA pattern):
+            // hardware-decode the broadcast codecs too (MPEG-2/4
+            // fall back to software when the device lacks them);
+            // classic MediaCodec path (ndk_codec=0); self-signed
+            // panel certificates accepted; no youtube-dl; CEA-608/
+            // 708 captions as a subtitle track; back-buffer bytes
+            // at half the demuxer budget (PRAHA's 128/64 ratio).
+            MPVLib.setOptionString(
+                "hwdec-codecs", "h264,hevc,mpeg2video,mpeg4,vp8,vp9,av1"
+            )
+            MPVLib.setOptionString("vd-lavc-o", "ndk_codec=0")
+            MPVLib.setOptionString("tls-verify", "no")
+            MPVLib.setOptionString("ytdl", "no")
+            MPVLib.setOptionString("sub-create-cc-track", "yes")
+            MPVLib.setOptionString(
+                "demuxer-max-back-bytes", (budget.demuxerMaxBytes / 2).toString()
+            )
+            // T-119 — manifest headers are NOT sent here either:
+            // mpv's http-header-fields applies to every request of
+            // the media, and there is no manifest-only header API
+            // — so they stay Exo-only (Exo is the default engine).
+            // T-026: audio delay (lip-sync + Bluetooth latency)
+            // from the saved settings — mpv takes seconds.
+            val audioDelaySec =
+                (Prefs.audioDelayMs + Prefs.bluetoothDelayMs) / 1000.0
+            if (audioDelaySec != 0.0) {
+                MPVLib.setOptionString(
+                    "audio-delay",
+                    String.format(Locale.US, "%.3f", audioDelaySec)
+                )
+            }
+            // T-027: subtitle sync offset (mpv takes seconds).
+            val subDelaySec = Prefs.subtitleSyncMs / 1000.0
+            if (subDelaySec != 0.0) {
+                MPVLib.setOptionString(
+                    "sub-delay",
+                    String.format(Locale.US, "%.3f", subDelaySec)
+                )
+            }
             // --- Audio: pitch-corrected speed, volume up to 200% ---
             MPVLib.setOptionString("audio-pitch-correction", "yes")
             MPVLib.setOptionString("volume-max", "200")
@@ -571,8 +697,12 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
     override fun selectSubtitleTrack(id: String?) {
         if (!created) return
         val wanted = id?.let { w -> lastSubtitleTracks.firstOrNull { it.id == w } }
+        // T-027: remember the primary — the dual-subtitle pick
+        // avoids it (see applyDualSubtitles).
+        primarySubId = wanted?.id
         val mpvId = wanted?.id?.substringAfter("s:") ?: "no"
         runCatching { MPVLib.setPropertyString("sid", mpvId) }
+        applyDualSubtitles()
     }
 
     override fun attachSurface(surface: Any?) {
@@ -608,6 +738,10 @@ class MpvEngine(private val context: Context) : IPlayerEngine {
                 MPVLib.setPropertyString("cache-secs", budget.cacheSecs.toString())
                 MPVLib.setPropertyString(
                     "demuxer-max-bytes", budget.demuxerMaxBytes.toString()
+                )
+                MPVLib.setPropertyString(
+                    "demuxer-max-back-bytes",
+                    (budget.demuxerMaxBytes / 2).toString()
                 )
                 MPVLib.setPropertyString(
                     "demuxer-readahead-secs", budget.readaheadSecs.toString()

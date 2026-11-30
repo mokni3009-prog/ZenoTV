@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import com.zenotv.app.Prefs
 import com.zenotv.app.VlcUserAgent
 import com.zenotv.app.feature.AudioFxManager
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -78,6 +79,31 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
      *  so it can be removed when the surface changes — never an
      *  anonymous listener that outlives its view. */
     private var surfaceCallback: SurfaceHolder.Callback? = null
+    /** T-088: true once the one browser-UA retry has been spent
+     *  for this item (startup failures only — see the
+     *  EncounteredError branch). Reset in [prepare]. */
+    private var uaRetryUsed = false
+    /** T-088: true once the media reached Playing — a failure
+     *  after that is mid-play, never a manifest refusal. */
+    private var everPlayed = false
+    /** T-088: the next [prepareInternal] builds its media with
+     *  the alternate browser UA; consumed once, there. */
+    private var browserUaForNextPrepare = false
+
+    // T-126 — the current video frame rate from libVLC's video
+    // track (frameRateNum / frameRateDen), or -1 when unknown.
+    override fun videoFrameRate(): Float {
+        return try {
+            val track = mediaPlayer?.currentVideoTrack
+            if (track != null && track.frameRateDen > 0) {
+                track.frameRateNum.toFloat() / track.frameRateDen
+            } else {
+                -1f
+            }
+        } catch (_: Throwable) {
+            -1f
+        }
+    }
 
     private fun libVlc(): LibVLC {
         libVlc?.let { return it }
@@ -129,9 +155,17 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
             when (event.type) {
                 MediaPlayer.Event.Opening -> _state.value = EngineState.Preparing
                 MediaPlayer.Event.Buffering -> {
-                    _state.value = EngineState.Buffering
+                    // T-062: the buffering spinner shows only
+                    // while NOT playing and below 95% — a mid-play
+                    // buffer dip (or a 95-100% tail) must not flash
+                    // the spinner over a playing picture.
+                    val mp = mediaPlayer
+                    if (mp?.isPlaying != true && event.buffering < 95f) {
+                        _state.value = EngineState.Buffering
+                    }
                 }
                 MediaPlayer.Event.Playing -> {
+                    everPlayed = true
                     _state.value = EngineState.Playing
                     publishTracks()
                 }
@@ -139,6 +173,38 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
                 MediaPlayer.Event.Stopped -> _state.value = EngineState.Idle
                 MediaPlayer.Event.EndReached -> _state.value = EngineState.Ended
                 MediaPlayer.Event.EncounteredError -> {
+                    // T-088: libVLC exposes no HTTP status, so a
+                    // 401/403 cannot be told apart from any other
+                    // startup failure — the one browser-UA retry
+                    // fires only on a STARTUP failure (the media
+                    // never reached Playing), once per item. A
+                    // mid-play failure goes straight to the
+                    // coordinator (it owns the retry budget).
+                    if (!uaRetryUsed && !everPlayed && !released) {
+                        val src = currentSource
+                        if (src != null) {
+                            uaRetryUsed = true
+                            browserUaForNextPrepare = true
+                            releasePlayer()
+                            _state.value = EngineState.Preparing
+                            try {
+                                prepareInternal(src, 0L)
+                            } catch (t: Throwable) {
+                                browserUaForNextPrepare = false
+                                releasePlayer()
+                                val msg = t.message ?: "VLC failed to start"
+                                _state.value = EngineState.Error(
+                                    PlaybackError.ENGINE_CRASH, msg
+                                )
+                                _events.tryEmit(
+                                    EngineEvent.Error(
+                                        PlaybackError.ENGINE_CRASH, msg
+                                    )
+                                )
+                            }
+                            return@post
+                        }
+                    }
                     // libVLC does not say why — check the network
                     // first (v1.0.4): an offline failure is NETWORK
                     // (silent retry, deferred while offline), an
@@ -214,6 +280,10 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     }
 
     override fun prepare(source: PlaySource, startPositionMs: Long) {
+        // T-088: a new item gets a fresh UA-retry budget.
+        uaRetryUsed = false
+        everPlayed = false
+        browserUaForNextPrepare = false
         releasePlayer()
         _state.value = EngineState.Preparing
         // Crash guard (preview crash 2026-11-30): never construct
@@ -255,8 +325,20 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         // playlist demands one; otherwise the VLC UA — never
         // Chrome by default. Other headers ride as custom
         // headers; User-Agent is NOT duplicated as one.
-        val effectiveUa = source.headers["User-Agent"] ?: VlcUserAgent.value
+        // T-088: the one-shot browser UA (401/403 retry) wins
+        // over the default VLC UA, never over the channel's own.
+        val useBrowserUa = browserUaForNextPrepare
+        browserUaForNextPrepare = false
+        val effectiveUa = source.headers["User-Agent"]
+            ?: if (useBrowserUa) VlcUserAgent.FALLBACK_BROWSER_UA
+            else VlcUserAgent.value
         media.addOption(":http-user-agent=$effectiveUa")
+        // T-119 — manifest headers are NOT sent here: libVLC's
+        // `:http-custom-header` applies to EVERY request of the
+        // media, and there is no per-request (manifest-only)
+        // header API — so they stay Exo-only (Exo is the default
+        // engine). Sending them on VLC would leak them to every
+        // segment CDN.
         source.headers.entries
             .filterNot { it.key.equals("User-Agent", ignoreCase = true) }
             .forEach { (key, value) ->
@@ -282,6 +364,19 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         // linear fraction — libVLC volume is 0..200.
         mp.setVolume((AudioFxManager.boostedGain(pendingVolume) * 100).toInt().coerceIn(0, 200))
         mp.play()
+        // T-026: audio delay (lip-sync + Bluetooth latency) from
+        // the saved settings — libVLC takes microseconds.
+        // T-027: subtitle sync offset, same unit. Both are 0 by
+        // default (no UI yet), so this changes nothing until a
+        // setting exists. Dual subtitles are NOT possible here:
+        // libVLC renders a single SPU track at a time (mpv only).
+        try {
+            val audioDelayUs =
+                (Prefs.audioDelayMs + Prefs.bluetoothDelayMs).toLong() * 1000L
+            if (audioDelayUs != 0L) mp.setAudioDelay(audioDelayUs)
+            val spuDelayUs = Prefs.subtitleSyncMs.toLong() * 1000L
+            if (spuDelayUs != 0L) mp.setSpuDelay(spuDelayUs)
+        } catch (_: Throwable) { }
         // Seek after play: libVLC ignores setTime before playback starts.
         // Guarded: the player may already be released when this fires.
         if (startPositionMs > 0) {

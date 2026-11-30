@@ -36,6 +36,46 @@ object EngineRouter {
 
     private val VLC_DIRECT_SCHEMES = setOf("rtsp", "rtsps", "mms", "mmsh", "rtmp")
 
+    /**
+     * T-035 — routeFor: the declared manifest type wins over
+     * inference, in this order:
+     *  1. forced engine (Settings single-engine mode),
+     *  2. declared manifest type (KODIPROP `manifest_type`):
+     *     "hls" → ExoPlayer first (HLS is its home turf),
+     *     "mpd" → ExoPlayer first (DASH),
+     *  3. a known-host lesson (T-034): a host that proved to
+     *     serve manifests from `.ts` URLs → ExoPlayer first,
+     *  4. URL inference (the existing [chooseAuto] table),
+     *  5. progressive default ([defaultEngine]).
+     * [hostFormat] is the lesson's format for this source's host
+     * (null = no lesson). Returns the first engine AND the format
+     * the ladder starts on.
+     */
+    data class Route(val engine: EngineId, val format: LiveLadder.Format)
+
+    fun routeFor(
+        source: PlaySource, mode: Mode, defaultEngine: EngineId,
+        hostFormat: LiveLadder.Format? = null
+    ): Route {
+        val engine = when (mode) {
+            Mode.EXO_ONLY -> EngineId.EXO
+            Mode.VLC_ONLY -> EngineId.VLC
+            Mode.MPV_ONLY -> EngineId.MPV
+            Mode.AUTO -> {
+                val declared = source.manifestType?.lowercase()
+                if (declared == "hls" || declared == "mpd") {
+                    EngineId.EXO
+                } else if (hostFormat != null) {
+                    EngineId.EXO
+                } else {
+                    chooseAuto(source, defaultEngine)
+                }
+            }
+        }
+        val format = LiveLadder.formatOf(source.uri, source.manifestType)
+        return Route(engine, format)
+    }
+
     fun firstEngine(source: PlaySource, mode: Mode, defaultEngine: EngineId): EngineId {
         return when (mode) {
             Mode.EXO_ONLY -> EngineId.EXO

@@ -80,7 +80,15 @@ object UpdateChecker {
         downloadCancelled = true
     }
 
-    data class UpdateInfo(val versionName: String, val apkUrl: String, val size: Long)
+    data class UpdateInfo(
+        val versionName: String,
+        val apkUrl: String,
+        val size: Long,
+        /** T-122: SHA-256 of the APK from the release's checksum
+         *  asset, when the release publishes one; null otherwise
+         *  (then the size check in [download] is the verification). */
+        val sha256: String? = null
+    )
 
     /** Returns an update if the latest release is newer than [currentVersion]. */
     suspend fun check(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
@@ -96,9 +104,22 @@ object UpdateChecker {
                 if (compareVersions(tag, currentVersion) <= 0) return@withContext null
                 val assets = json.optJSONArray("assets") ?: return@withContext null
                 var fallback: UpdateInfo? = null
+                var checksumAssetUrl: String? = null
                 for (i in 0 until assets.length()) {
                     val a = assets.optJSONObject(i) ?: continue
                     val name = a.optString("name")
+                    // T-122: remember the checksum asset (if the
+                    // release publishes one) — it is fetched after
+                    // the APK asset is chosen, below.
+                    val lower = name.lowercase()
+                    if (lower.endsWith(".sha256") || lower.endsWith(".sha256.txt") ||
+                        "checksum" in lower
+                    ) {
+                        if (checksumAssetUrl == null) {
+                            checksumAssetUrl = a.optString("browser_download_url")
+                        }
+                        continue
+                    }
                     if (!name.endsWith(".apk")) continue
                     val info = UpdateInfo(
                         versionName = tag,
@@ -106,14 +127,66 @@ object UpdateChecker {
                         size = a.optLong("size")
                     )
                     // The universal APK (both ABIs) is the first pick.
-                    if ("-universal" in name) return@withContext info
+                    if ("-universal" in name) {
+                        return@withContext withChecksum(info, checksumAssetUrl)
+                    }
                     if (fallback == null) fallback = info
                 }
-                fallback
+                fallback?.let { withChecksum(it, checksumAssetUrl) }
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * T-122 (quiblo pattern): when the release publishes a checksum
+     * file, download it and attach the SHA-256 of the chosen APK.
+     * The file is small text (`<sha256>  <filename>` per line);
+     * a missing or unreadable checksum file is not an error — the
+     * size check in [download] stays the verification then.
+     */
+    private fun withChecksum(info: UpdateInfo, checksumAssetUrl: String?): UpdateInfo {
+        val url = checksumAssetUrl?.takeIf { it.isNotBlank() } ?: return info
+        return try {
+            val req = Request.Builder().url(url).build()
+            val text = http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return info
+                resp.body?.string().orEmpty()
+            }
+            val apkName = info.apkUrl.substringAfterLast('/').substringBefore('?')
+            for (rawLine in text.lines()) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+                val parts = line.split(Regex("\\s+"))
+                if (parts.size < 2) continue
+                val hash = parts[0].lowercase()
+                val name = parts.last().trimStart('*')
+                if (hash.length == 64 && hash.all { it in '0'..'9' || it in 'a'..'f' } &&
+                    (name == apkName || name.endsWith(apkName))
+                ) {
+                    return info.copy(sha256 = hash)
+                }
+            }
+            info
+        } catch (_: Exception) {
+            info
+        }
+    }
+
+    /** SHA-256 of a file, lowercase hex (T-122). */
+    fun sha256Of(file: File): String? = try {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    } catch (_: Exception) {
+        null
     }
 
     /**
@@ -220,10 +293,14 @@ object UpdateChecker {
      * Download the APK. [expectedSize] is the asset size from the
      * release (UpdateInfo.size): a truncated download is rejected
      * instead of being installed as if complete (v1.0.4).
+     * [expectedSha256] is the release's checksum for the APK
+     * (UpdateInfo.sha256, T-122): when present, a download whose
+     * SHA-256 differs is rejected the same way — a corrupted or
+     * substituted file is never installed.
      */
     suspend fun download(
         context: Context, url: String, onProgress: (Int) -> Unit,
-        expectedSize: Long = -1L
+        expectedSize: Long = -1L, expectedSha256: String? = null
     ): File? =
         withContext(Dispatchers.IO) {
             downloadCancelled = false
@@ -251,6 +328,14 @@ object UpdateChecker {
                     }
                     // Size check: a short file is a broken download.
                     if (expectedSize > 0 && file.length() != expectedSize) {
+                        return@withContext null
+                    }
+                    // T-122: checksum check (only when the release
+                    // published one — otherwise the size check above
+                    // is the verification).
+                    if (!expectedSha256.isNullOrBlank() &&
+                        sha256Of(file) != expectedSha256.lowercase()
+                    ) {
                         return@withContext null
                     }
                     ok = true
