@@ -87,43 +87,27 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
 
       - name: Publish release
-        # v1.0.6 (coach's report 2026-11-30 16:06: v1.0.5 froze on
-        # the loading page at «Chargement… 41800 / 150429» — no
-        # crash, no report, no Failed):
-        # publish ONLY the universal APK (arm64-v8a + armeabi-v7a in
-        # one file — 64-bit and 32-bit) so the same download works on
-        # every phone, tablet and TV box. The per-ABI splits stay as
-        # CI artifacts.
+        # v1.0.7: publish ONLY the universal APK (arm64-v8a +
+        # armeabi-v7a in one file — 64-bit and 32-bit) so the same
+        # download works on every phone, tablet and TV box. The
+        # per-ABI splits stay as CI artifacts.
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.6
-          name: Zeno TV v1.0.6
+          tag_name: v1.0.7
+          name: Zeno TV v1.0.7
           body: |
-            Zeno TV v1.0.6 — import freeze fixed.
+            Zeno TV v1.0.7 — unified M3U8 sweep P0+P1 (T-001..T-141) over v1.0.6.
 
-            - Import freeze fixed (root cause, proven): parsing an
-              #EXTINF line ran two backtracking regexes over the
-              whole line, title included — quadratic on a long
-              unbroken word run (a 50 000-char title cost 22 s for
-              ONE entry, a 200 KB line over 60 s), freezing the
-              import thread with no crash and no error. Attributes
-              are now scanned from the header only (before the
-              title comma) with a linear hand-rolled scanner: the
-              50 000-char title now takes 4 ms, the 200 KB line
-              8 ms, and the full 150 432-entry list parses
-              identically (same counts, same entries).
-            - The import can never freeze silently again: a
-              heartbeat re-emits progress at least every 1000
-              scanned lines, an importer-side stall deadline
-              (90 s without progress) fails loudly with the exact
-              point («Chargement interrompu à X / Y»), and a
-              UI watchdog (45 s without proof of life) leaves the
-              loading page with a clear French message and a
-              retry — the import is cancelled and its transaction
-              rolls back.
-            - Stale sweep is now keyset pagination instead of
-              OFFSET pages (identical results, ~5x faster on a
-              150 000-row library).
+            - Host cooldown + Retry-After, empty-884 handling, read/call
+              timeouts, cut-list detection, classified error messages,
+              generational profile sweep with migration 5 to 6.
+            - 6-step live ladder, mpv start ladder, first-frame / stall /
+              black-frame watchdogs, playback recovery, learned buffers,
+              stutter detection, dead-stream cooldown, RTSP timeout.
+            - Volume boost on all three engines, PiP, sleep timer, audio
+              and subtitle delay + sync, per-channel engine lessons,
+              ETag/304, content sniffer, multi-host probe, backup and
+              restore, DoH, frame-rate matching.
             - Same permanent signing key, same permissions, targetSdk 36.
               Universal APK: arm64-v8a + armeabi-v7a in one file — the
               same APK installs on phones, tablets, Android TV boxes and
